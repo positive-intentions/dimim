@@ -8,6 +8,7 @@ BP.module(
     "chat/lib/messages",
     "chat/lib/frames",
     "chat/lib/peer",
+    "chat/lib/directory",
     "chat/lib/shell/frame-handler",
     "chat/lib/shell/pairing-actions",
     "chat/lib/shell/file-transfer",
@@ -26,6 +27,7 @@ BP.module(
     messagesLib,
     frames,
     peer,
+    directory,
     frameHandlerLib,
     pairingActionsLib,
     fileTransferLib,
@@ -40,15 +42,16 @@ BP.module(
     const { chatTokens } = tokens;
     const { VAULT_FLAG, VAULT_SENTINEL, resolveVaultLoad } = vault;
     const {
-      SEED_MESSAGES,
       DEFAULT_PROFILE,
       ICE_PRESETS,
-      defaultConnection,
       normalizeProfile,
-      normalizeConnection,
     } = mock;
-    const { PHASES, canCompose } = pairing;
-    const { normalizeMessages, createTextMessage } = messagesLib;
+    const { PHASES } = pairing;
+    const {
+      normalizeMessages,
+      createTextMessage,
+      formatTime,
+    } = messagesLib;
     const { MeetLayout } = layout;
     const { createFrameHandler } = frameHandlerLib;
     const { createPairingActions } = pairingActionsLib;
@@ -108,7 +111,9 @@ BP.module(
           {
             vault: state(""),
             profile: state(DEFAULT_PROFILE),
-            connection: state(defaultConnection()),
+            directory: state(directory.emptyDirectory()),
+            // Legacy keys kept so older vault payloads still decrypt/load.
+            connection: state(null),
             messages: state([]),
           },
           { encryptionKey: password },
@@ -117,14 +122,14 @@ BP.module(
         const [vaultValue, setVault, vaultLoading, , vaultSaving] = store.vault;
         const [profile, setProfile, profileLoading, , profileSaving] =
           store.profile;
-        const [connection, setConnection, connectionLoading, , connectionSaving] =
-          store.connection;
-        const [messages, setMessages, messagesLoading, , messagesSaving] =
-          store.messages;
+        const [dirValue, setDirectory, dirLoading, , dirSaving] =
+          store.directory;
+        const [legacyConnection, setLegacyConnection] = store.connection;
+        const [legacyMessages, setLegacyMessages] = store.messages;
 
         const [ready, setReady] = state(false);
         const [checked, setChecked] = state(false);
-        const [peerTyping, setPeerTyping] = state(false);
+        const [peerTyping, setPeerTyping] = state({});
         const [confirmClear, setConfirmClear] = state(false);
         const [minting, setMinting] = state(false);
         const [callOpen, setCallOpen] = state(false);
@@ -135,17 +140,24 @@ BP.module(
         const [incomingKind, setIncomingKind] = state("voice");
         const [sharing, setSharing] = state(false);
         const [mediaTick, setMediaTick] = state(0);
-        const [screen, setScreen] = state(SCREENS.pair);
+        const [screen, setScreen] = state(SCREENS.chats);
+        const [activeId, setActiveId] = state(null);
+        const [pairingSlot, setPairingSlot] = state(null);
         const [profileError, setProfileError] = state("");
+        const [callPeerId, setCallPeerId] = state(null);
         const hostRef = ref();
-        const messagesRef = ref([]);
+        const dirRef = ref(directory.emptyDirectory());
         const profileRef = ref(null);
-        const connectionRef = ref(null);
         const incomingFilesRef = ref({});
-        const helloSentRef = ref(false);
+        const helloSentRef = ref({});
         const unpairingRef = ref(false);
         const applyingUrlRef = ref(false);
-        const screenRef = ref(SCREENS.pair);
+        const justSavedRef = ref(false);
+        const screenRef = ref(SCREENS.chats);
+        const activeIdRef = ref(null);
+        const pairingSlotRef = ref(null);
+        const callPeerIdRef = ref(null);
+        const migratedRef = ref(false);
 
         const navigate = useNavigate({ useRef: ref });
         const loc = useLocation({
@@ -155,24 +167,37 @@ BP.module(
         });
 
         const profileValue = normalizeProfile(profile);
-        const connectionValue = normalizeConnection(connection);
-        const messageList = normalizeMessages(messages);
-        messagesRef.current = messageList;
-        profileRef.current = profileValue;
-        connectionRef.current = connectionValue;
+        const dir = directory.normalizeDirectory(dirValue);
+        dirRef.current = dir;
         screenRef.current = screen;
+        activeIdRef.current = activeId;
+        pairingSlotRef.current = pairingSlot;
+        callPeerIdRef.current = callPeerId;
+
+        effect(() => {
+          profileRef.current = normalizeProfile(profile);
+        }, [profile]);
 
         void profileLoading;
         void mediaTick;
-        const loading = vaultLoading || messagesLoading;
-        const isSaving = Boolean(
-          vaultSaving || profileSaving || connectionSaving || messagesSaving,
-        );
+        void legacyConnection;
+        void legacyMessages;
+        const loading = vaultLoading || dirLoading;
+        const isSaving = Boolean(vaultSaving || profileSaving || dirSaving);
 
         effect(() => {
           const host = hostRef.current;
           if (host?.setAttribute) host.setAttribute("data-theme", theme);
         }, [theme]);
+
+        const persistDirectory = (next) => {
+          const normalized = directory.normalizeDirectory(next);
+          dirRef.current = normalized;
+          setDirectory(normalized);
+          // Clear legacy keys once directory is canonical.
+          setLegacyConnection(null);
+          setLegacyMessages([]);
+        };
 
         effect(() => {
           if (loading || checked) return;
@@ -187,6 +212,21 @@ BP.module(
           });
 
           if (decision.kind === "ready") {
+            if (!migratedRef.current) {
+              migratedRef.current = true;
+              const current = directory.normalizeDirectory(dirValue);
+              const hasPeers = current.peers && current.peers.length > 0;
+              const hasSessions =
+                current.sessions && Object.keys(current.sessions).length > 0;
+              if (!hasPeers && !hasSessions && legacyConnection) {
+                persistDirectory(
+                  directory.migrateLegacy({
+                    connection: legacyConnection,
+                    messages: legacyMessages,
+                  }),
+                );
+              }
+            }
             setReady(true);
             setChecked(true);
             if (typeof localStorage !== "undefined") {
@@ -203,8 +243,7 @@ BP.module(
 
           setVault(VAULT_SENTINEL);
           setProfile({ ...DEFAULT_PROFILE });
-          setConnection(defaultConnection());
-          setMessages(SEED_MESSAGES);
+          persistDirectory(directory.emptyDirectory());
           if (typeof localStorage !== "undefined") {
             localStorage.setItem(VAULT_FLAG, "1");
           }
@@ -212,93 +251,127 @@ BP.module(
           setChecked(true);
         }, [loading, vaultValue, create, checked]);
 
-        const persistMessages = (next) => {
-          const normalized = normalizeMessages(next);
-          messagesRef.current = normalized;
-          setMessages(normalized);
-        };
-
-        const patchMessages = (updater) => {
-          const current = normalizeMessages(messagesRef.current || []);
-          const next =
-            typeof updater === "function" ? updater(current) : updater;
-          persistMessages(next);
-        };
-
-        const safeSend = (payload) => {
-          try {
-            if (peer.isOpen()) peer.send(payload);
-          } catch (e) {}
-        };
+        const getDir = () => dirRef.current || dir;
+        const getProfile = () => profileRef.current || profileValue;
+        const getPairingPeerId = () =>
+          pairingSlotRef.current || activeIdRef.current || "pairing";
 
         const bumpMedia = () => setMediaTick((n) => (n || 0) + 1);
 
-        const getConnection = () => connectionRef.current || connectionValue;
-        const getProfile = () => profileRef.current || profileValue;
+        const safeSend = (payload, peerId) => {
+          const id = peerId != null ? peerId : getPairingPeerId();
+          try {
+            if (peer.isOpen(id)) peer.send(payload, id);
+          } catch (e) {}
+        };
 
-        const writeUrl = (nextScreen, mode) => {
-          const path = toLocation({ screen: nextScreen });
+        const patchThread = (peerId, updater) => {
+          const next = directory.patchThread(getDir(), peerId, updater);
+          persistDirectory(next);
+        };
+
+        const flushOutbox = (peerId) => {
+          let current = getDir();
+          let guard = 0;
+          while (guard < 100) {
+            guard += 1;
+            const rows = directory.peekOutbox(current, peerId);
+            if (!rows.length) break;
+            if (!peer.isOpen(peerId)) break;
+            const entry = rows[0];
+            try {
+              peer.send(entry.frame, peerId);
+            } catch (e) {
+              break;
+            }
+            const shifted = directory.shiftOutbox(current, peerId);
+            current = shifted.dir;
+            current = directory.patchThread(current, peerId, function (list) {
+              return list.map(function (m) {
+                if (m.id !== entry.messageId) return m;
+                return Object.assign({}, m, { status: "sent" });
+              });
+            });
+          }
+          persistDirectory(current);
+        };
+
+        const writeUrl = (nextScreen, id, mode) => {
+          const path = toLocation({ screen: nextScreen, id: id || null });
           if (mode === "replace") navigate(path, { replace: true });
           else navigate(path);
         };
 
-        const baseScreenForConnection = (conn) => {
-          const c = normalizeConnection(conn);
-          return c.phase === PHASES.connected ? SCREENS.chat : SCREENS.pair;
+        const applyFromPath = (pathname) => {
+          const parsed = fromLocation(pathname || "/");
+          applyingUrlRef.current = true;
+          let nextScreen = parsed.screen;
+          let nextId = parsed.id;
+
+          if (!nextScreen) {
+            nextScreen = SCREENS.chats;
+            nextId = null;
+            setScreen(nextScreen);
+            setActiveId(null);
+            applyingUrlRef.current = false;
+            writeUrl(nextScreen, null, "replace");
+            return;
+          }
+
+          if (nextScreen === SCREENS.pair) {
+            setPairingSlot(nextId || "pairing");
+            setScreen(SCREENS.pair);
+            setActiveId(null);
+            applyingUrlRef.current = false;
+            return;
+          }
+
+          setPairingSlot(null);
+          setScreen(nextScreen);
+          setActiveId(nextId);
+          if (
+            (nextScreen === SCREENS.chat || nextScreen === SCREENS.contact) &&
+            nextId
+          ) {
+            persistDirectory(directory.clearUnread(getDir(), nextId));
+          }
+          applyingUrlRef.current = false;
         };
 
-        const applyFromPath = (pathname, conn) => {
-          const c = normalizeConnection(conn);
-          const connected = c.phase === PHASES.connected;
-          const parsed = fromLocation(pathname || "/");
-          let next = parsed.screen;
+        const getConnectionForPairing = () => {
+          const id = getPairingPeerId();
+          const session = directory.getSession(getDir(), id);
+          const peerRow = directory.findPeer(getDir(), id);
+          return {
+            phase: session.phase,
+            transport: "webrtc",
+            peer: peerRow,
+            localCode: session.localCode,
+            statusBanner: session.statusBanner,
+            role: session.role,
+          };
+        };
 
-          applyingUrlRef.current = true;
-
-          if (!next) {
-            next = connected ? SCREENS.chat : SCREENS.pair;
-            setScreen(next);
-            applyingUrlRef.current = false;
-            writeUrl(next, "replace");
-            return;
+        const setConnectionForPairing = (connection) => {
+          const id = getPairingPeerId();
+          let next = directory.setSession(getDir(), id, {
+            phase: connection.phase,
+            role: connection.role,
+            localCode: connection.localCode,
+            statusBanner: connection.statusBanner,
+            slotId: id,
+          });
+          if (connection.peer) {
+            next = directory.upsertPeer(next, connection.peer);
           }
-
-          if (next === SCREENS.chat && !connected) {
-            next = SCREENS.pair;
-            setScreen(next);
-            applyingUrlRef.current = false;
-            writeUrl(next, "replace");
-            return;
-          }
-
-          if (next === SCREENS.pair && connected) {
-            next = SCREENS.chat;
-            setScreen(next);
-            applyingUrlRef.current = false;
-            writeUrl(next, "replace");
-            return;
-          }
-
-          if (next === SCREENS.contact && !c.peer) {
-            next = connected ? SCREENS.chat : SCREENS.pair;
-            setScreen(next);
-            applyingUrlRef.current = false;
-            writeUrl(next, "replace");
-            return;
-          }
-
-          setScreen(next);
-          applyingUrlRef.current = false;
-
-          const expected = toLocation({ screen: next });
-          if ((pathname || "/") !== expected) {
-            writeUrl(next, "replace");
-          }
+          persistDirectory(next);
         };
 
         const calls = createCallSession({
           peer,
-          safeSend,
+          safeSend: function (payload) {
+            safeSend(payload, callPeerIdRef.current || getPairingPeerId());
+          },
           bumpMedia,
           getIncomingKind: () => incomingKind,
           getSharing: () => sharing,
@@ -312,10 +385,18 @@ BP.module(
         });
 
         const files = createFileTransfer({
-          canCompose,
-          getConnection,
-          patchMessages,
-          safeSend,
+          canCompose: function () {
+            const id = activeIdRef.current;
+            return id ? directory.isConnected(getDir(), id) : false;
+          },
+          getConnection: getConnectionForPairing,
+          patchMessages: function (updater) {
+            const id = activeIdRef.current || getPairingPeerId();
+            patchThread(id, updater);
+          },
+          safeSend: function (payload) {
+            safeSend(payload, activeIdRef.current || getPairingPeerId());
+          },
           incomingFilesRef,
         });
 
@@ -323,42 +404,121 @@ BP.module(
           peer,
           safeSend,
           getProfile,
-          getConnection,
+          getConnection: getConnectionForPairing,
           setProfile,
-          setConnection,
+          setConnection: setConnectionForPairing,
           setMinting,
           setIncomingOpen,
           helloSentRef,
           unpairingRef,
           endCall: calls.endCall,
+          getPeerId: getPairingPeerId,
         });
+
+        const onHello = (peerInfo, slotId) => {
+          let next = getDir();
+          const existing =
+            directory.findPeerByHandle(next, peerInfo.handle) ||
+            directory.findPeer(next, peerInfo.id);
+          const peerRow = existing
+            ? Object.assign({}, existing, {
+                displayName: peerInfo.displayName || existing.displayName,
+                handle: peerInfo.handle || existing.handle,
+              })
+            : peerInfo;
+          next = directory.upsertPeer(next, peerRow);
+          const targetId = peerRow.id;
+          if (slotId && slotId !== targetId) {
+            next = directory.moveSession(next, slotId, targetId);
+            try {
+              peer.renameSession(slotId, targetId);
+            } catch (e) {}
+          }
+          next = directory.setSession(next, targetId, {
+            phase: PHASES.connected,
+            role: directory.getSession(next, targetId).role,
+            localCode: "",
+            statusBanner: "",
+          });
+          persistDirectory(next);
+          flushOutbox(targetId);
+          justSavedRef.current = false;
+          applyingUrlRef.current = true;
+          setPairingSlot(null);
+          setActiveId(targetId);
+          setScreen(SCREENS.chat);
+          writeUrl(SCREENS.chat, targetId, "replace");
+          setTimeout(function () {
+            applyingUrlRef.current = false;
+          }, 0);
+        };
 
         const handleFrame = createFrameHandler({
-          getConnection,
-          setConnection,
-          patchMessages,
+          getConnection: getConnectionForPairing,
+          setConnection: setConnectionForPairing,
+          patchMessages: function (updater, peerId) {
+            const id = peerId || activeIdRef.current || getPairingPeerId();
+            const before = getDir();
+            let next = directory.patchThread(before, id, updater);
+            const openThread = activeIdRef.current === id;
+            if (!openThread) {
+              next = directory.bumpUnread(next, id);
+            }
+            persistDirectory(next);
+          },
           safeSend,
-          setPeerTyping,
-          handleCallFrame: calls.handleCallFrame,
-          handleCallSdpFrame: calls.handleCallSdpFrame,
-          handleInboundFileFrame: files.handleInboundFileFrame,
+          setPeerTyping: function (on, peerId) {
+            const id = peerId || getPairingPeerId();
+            setPeerTyping(function (map) {
+              return Object.assign({}, map, { [id]: Boolean(on) });
+            });
+          },
+          handleCallFrame: function (frame, peerId) {
+            if (peerId) {
+              setCallPeerId(peerId);
+              peer.setMediaPeer(peerId);
+            }
+            calls.handleCallFrame(frame);
+          },
+          handleCallSdpFrame: function (frame, peerId) {
+            if (peerId) {
+              setCallPeerId(peerId);
+              peer.setMediaPeer(peerId);
+            }
+            calls.handleCallSdpFrame(frame);
+          },
+          handleInboundFileFrame: function (frame, peerId) {
+            files.handleInboundFileFrame(frame);
+            void peerId;
+          },
+          onHello,
         });
 
-        const handlePeerClosed = () => {
-          helloSentRef.current = false;
+        const handlePeerClosed = (peerId) => {
+          const id = peerId || getPairingPeerId();
+          if (helloSentRef.current && typeof helloSentRef.current === "object") {
+            helloSentRef.current[id] = false;
+          }
           if (unpairingRef.current) return;
-          const cur = getConnection();
-          // Only unpair after a completed handshake. ICE/PC failures during
-          // minting or connecting must not wipe a live invite/reply QR.
-          if (cur.phase !== PHASES.connected) return;
-          pairingApi.handleDisconnect();
-          writeUrl(SCREENS.pair, "replace");
+          const session = directory.getSession(getDir(), id);
+          if (session.phase !== PHASES.connected) return;
+          persistDirectory(
+            directory.setSession(getDir(), id, {
+              phase: PHASES.shareInvite,
+              role: null,
+              localCode: "",
+              statusBanner: "Disconnected",
+            }),
+          );
         };
 
         effect(() => {
           peer.setHandlers({
             onMessage: handleFrame,
-            onOpen: pairingApi.sendHello,
+            onOpen: function (peerId) {
+              pairingApi.sendHello(peerId);
+              flushOutbox(peerId);
+            },
             onClose: handlePeerClosed,
             onTrack: function () {
               bumpMedia();
@@ -366,80 +526,120 @@ BP.module(
           });
           return () => {
             peer.reset();
-            helloSentRef.current = false;
+            helloSentRef.current = {};
           };
         }, []);
 
-        // Drive screen from router pathname (hash → UI).
         effect(() => {
           if (!ready || loading) return undefined;
           if (applyingUrlRef.current) return undefined;
-          applyFromPath(loc.pathname, connectionRef.current);
-          return undefined;
-        }, [ready, loading, loc.pathname]);
-
-        // Keep hash in sync when vault connection phase changes.
-        effect(() => {
-          if (!ready || loading) return undefined;
-          if (applyingUrlRef.current) return undefined;
-          const connected = connectionValue.phase === PHASES.connected;
-          const current = screenRef.current;
-          if (connected && current === SCREENS.pair) {
-            writeUrl(SCREENS.chat, "replace");
-          } else if (
-            !connected &&
-            (current === SCREENS.chat || current === SCREENS.contact)
-          ) {
-            writeUrl(SCREENS.pair, "replace");
-          }
-          return undefined;
-        }, [ready, loading, connectionValue.phase, connectionValue.peer]);
-
-        // Stale connected (no live DC) → unpair. Pair without a live PC → remint.
-        effect(() => {
-          if (!ready || loading || connectionLoading) return undefined;
-          const cur = connectionRef.current || connectionValue;
-          if (cur.phase === PHASES.connected && !peer.isOpen()) {
-            pairingApi.handleDisconnect();
-            writeUrl(SCREENS.pair, "replace");
+          if (!getProfile().completed) {
+            if (screen !== SCREENS.profile) {
+              setScreen(SCREENS.profile);
+              setActiveId(null);
+              writeUrl(SCREENS.profile, null, "replace");
+            }
             return undefined;
           }
+          const path = loc.pathname || "/";
+          if (justSavedRef.current) {
+            // Hold only until the post-save replace to /chats commits, then
+            // release so later #/pair or #/profile navigations work.
+            if (path === "/chats") {
+              justSavedRef.current = false;
+              setScreen(SCREENS.chats);
+              setActiveId(null);
+              return undefined;
+            }
+            setScreen(SCREENS.chats);
+            setActiveId(null);
+            writeUrl(SCREENS.chats, null, "replace");
+            return undefined;
+          }
+          if (path === "/" || path === "") {
+            writeUrl(SCREENS.chats, null, "replace");
+            setScreen(SCREENS.chats);
+            setActiveId(null);
+            return undefined;
+          }
+          applyFromPath(path);
+          return undefined;
+        }, [ready, loading, loc.pathname, profileValue.completed]);
+
+        effect(() => {
+          if (!ready || loading) return undefined;
           if (screen === SCREENS.pair) {
             pairingApi.ensureFreshInvite();
           }
           return undefined;
-        }, [ready, loading, connectionLoading, screen, connectionValue.phase]);
+        }, [ready, loading, screen, pairingSlot]);
+
 
         const handleSend = (text) => {
-          if (!canCompose(getConnection())) return;
+          const peerId = activeIdRef.current;
+          if (!peerId) return;
           const msg = createTextMessage(text, "out");
           if (!msg || !msg.body) return;
-          patchMessages((list) => [...list, msg]);
-          safeSend(frames.chat(msg));
+          const frame = frames.chat(msg);
+          if (peer.isOpen(peerId)) {
+            patchThread(peerId, (list) => [...list, msg]);
+            safeSend(frame, peerId);
+            return;
+          }
+          msg.status = "queued";
+          let next = directory.appendMessage(getDir(), peerId, msg);
+          next = directory.enqueueOutbox(next, peerId, {
+            messageId: msg.id,
+            frame,
+          });
+          persistDirectory(next);
         };
 
         const handleTyping = (on) => {
-          if (!peer.isOpen()) return;
-          safeSend(frames.typing(on));
+          const peerId = activeIdRef.current;
+          if (!peerId || !peer.isOpen(peerId)) return;
+          safeSend(frames.typing(on), peerId);
         };
 
         const clearHistory = () => {
-          persistMessages([]);
+          const peerId = activeIdRef.current;
+          if (!peerId) return;
+          persistDirectory(directory.setThread(getDir(), peerId, []));
           setConfirmClear(false);
         };
 
-        const goBackFromOverlay = () => {
-          writeUrl(baseScreenForConnection(getConnection()));
-        };
-
         const openProfile = () => {
-          setProfileError("");
+          justSavedRef.current = false;
+          applyingUrlRef.current = true;
+          setActiveId(null);
+          setScreen(SCREENS.profile);
           writeUrl(SCREENS.profile);
+          setTimeout(function () {
+            applyingUrlRef.current = false;
+          }, 0);
         };
-
-        const openContact = () => {
-          if (!getConnection().peer) return;
-          writeUrl(SCREENS.contact);
+        const openPair = (slot) => {
+          const id = slot || directory.newId("pair");
+          let next = getDir();
+          if (getProfile().completed) {
+            next = directory.setSession(next, id, {
+              phase: PHASES.shareInvite,
+              role: "offerer",
+              localCode: "",
+              statusBanner: "Share your invite code with a peer.",
+              slotId: id,
+            });
+            persistDirectory(next);
+          }
+          justSavedRef.current = false;
+          applyingUrlRef.current = true;
+          setPairingSlot(id);
+          setActiveId(null);
+          setScreen(SCREENS.pair);
+          writeUrl(SCREENS.pair, id);
+          setTimeout(function () {
+            applyingUrlRef.current = false;
+          }, 0);
         };
 
         const saveProfile = (fields) => {
@@ -453,12 +653,51 @@ BP.module(
             setProfileError("Enter a display name and handle.");
             return;
           }
+          profileRef.current = nextProfile;
+          justSavedRef.current = true;
+          applyingUrlRef.current = true;
           setProfile(nextProfile);
-          if (peer.isOpen()) {
-            helloSentRef.current = false;
-            pairingApi.sendHello();
+          setScreen(SCREENS.chats);
+          setActiveId(null);
+          writeUrl(SCREENS.chats, null, "replace");
+          setTimeout(function () {
+            applyingUrlRef.current = false;
+            // Safety: never leave the post-save guard stuck if the router
+            // never reports /chats (hash already there, missed effect, etc.).
+            if (justSavedRef.current) {
+              justSavedRef.current = false;
+            }
+          }, 100);
+        };
+
+        const startCall = (kind, peerId) => {
+          if (!peerId || !peer.isOpen(peerId)) return;
+          if (callOpen) calls.endCall();
+          setCallPeerId(peerId);
+          peer.setMediaPeer(peerId);
+          const peerRow = directory.findPeer(getDir(), peerId);
+          calls.startOutboundCall(kind);
+          // Record history when ending via patched endCall below.
+          void peerRow;
+        };
+
+        const endCallAndRecord = () => {
+          const peerId = callPeerIdRef.current;
+          const peerRow = peerId ? directory.findPeer(getDir(), peerId) : null;
+          calls.endCall();
+          if (peerRow) {
+            persistDirectory(
+              directory.appendCall(getDir(), {
+                peerId: peerRow.id,
+                name: peerRow.displayName,
+                kind: callKind,
+                direction: "outgoing",
+                duration: "",
+                time: new Date().toISOString(),
+              }),
+            );
           }
-          writeUrl(baseScreenForConnection(getConnection()));
+          setCallPeerId(null);
         };
 
         if (!ready || loading) {
@@ -471,48 +710,185 @@ BP.module(
           `;
         }
 
-        const connected = connectionValue.phase === PHASES.connected;
         void isSaving;
+        const currentDir = getDir();
+        const chatItems = directory.chatListItems(currentDir).map(function (item) {
+          return Object.assign({}, item, {
+            time: item.time ? formatTime(item.time) : "",
+          });
+        });
+        const contactItems = directory.contactListItems(currentDir);
+        const callItems = directory.callListItems(currentDir).map(function (item) {
+          return Object.assign({}, item, {
+            time: item.time ? formatTime(item.time) : item.time,
+          });
+        });
+        const unreadTotal = chatItems.reduce(function (sum, item) {
+          return sum + (item.unread || 0);
+        }, 0);
+
+        const shellTabs = [
+          {
+            id: "chats",
+            label: "Chats",
+            icon: "💬",
+            badge: unreadTotal || null,
+          },
+          { id: "calls", label: "Calls", icon: "📞" },
+          { id: "contacts", label: "Contacts", icon: "👥" },
+          { id: "profile", label: "Profile", icon: "👤" },
+        ];
+
+        let activeTab = "chats";
+        if (screen === SCREENS.call || screen === SCREENS.calls) {
+          activeTab = "calls";
+        }
+        if (screen === SCREENS.contact || screen === SCREENS.contacts) {
+          activeTab = "contacts";
+        }
+        if (screen === SCREENS.profile) {
+          activeTab = "profile";
+        }
+        if (screen === SCREENS.chat || screen === SCREENS.chats) {
+          activeTab = "chats";
+        }
+
+        const activePeer =
+          activeId ? directory.findPeer(currentDir, activeId) : null;
+        const activeConnected = activeId
+          ? directory.isConnected(currentDir, activeId)
+          : false;
+        const threadMessages = activeId
+          ? normalizeMessages(currentDir.threads[activeId] || [])
+          : [];
+        const pairingConnection = getConnectionForPairing();
+        const selectedCall = activeId
+          ? callItems.find(function (c) {
+              return c.id === activeId;
+            })
+          : null;
 
         return tpl`
           <div class="frame" data-theme="${theme}" ref=${hostRef}>
             <dimurl-router>
-              <dimurl-route path="/pair"></dimurl-route>
-              <dimurl-route path="/chat"></dimurl-route>
+              <dimurl-route path="/chats"></dimurl-route>
+              <dimurl-route path="/chats/:id"></dimurl-route>
+              <dimurl-route path="/calls"></dimurl-route>
+              <dimurl-route path="/calls/:id"></dimurl-route>
+              <dimurl-route path="/contacts"></dimurl-route>
+              <dimurl-route path="/contacts/:id"></dimurl-route>
               <dimurl-route path="/profile"></dimurl-route>
-              <dimurl-route path="/contact"></dimurl-route>
+              <dimurl-route path="/pair"></dimurl-route>
+              <dimurl-route path="/pair/:id"></dimurl-route>
               <dimim-meet-layout
                 .props="${{
                   theme,
                   activeScreen: screen,
+                  activeId,
+                  activeTab,
+                  shellTabs,
+                  onTabChange: function (tabId) {
+                    if (tabId === "profile") {
+                      openProfile();
+                      return;
+                    }
+                    justSavedRef.current = false;
+                    applyingUrlRef.current = true;
+                    setActiveId(null);
+                    if (tabId === "calls") {
+                      setScreen(SCREENS.calls);
+                      writeUrl(SCREENS.calls);
+                      setTimeout(function () {
+                        applyingUrlRef.current = false;
+                      }, 0);
+                      return;
+                    }
+                    if (tabId === "contacts") {
+                      setScreen(SCREENS.contacts);
+                      writeUrl(SCREENS.contacts);
+                      setTimeout(function () {
+                        applyingUrlRef.current = false;
+                      }, 0);
+                      return;
+                    }
+                    setScreen(SCREENS.chats);
+                    writeUrl(SCREENS.chats);
+                    setTimeout(function () {
+                      applyingUrlRef.current = false;
+                    }, 0);
+                  },
+                  chatListProps: {
+                    items: chatItems,
+                    selectedId: activeId,
+                    onSelect: function (id) {
+                      writeUrl(SCREENS.chat, id);
+                    },
+                    onNewChat: function () {
+                      openPair();
+                    },
+                  },
+                  contactListProps: {
+                    items: contactItems,
+                    selectedId: activeId,
+                    onSelect: function (id) {
+                      writeUrl(SCREENS.contact, id);
+                    },
+                    onAdd: function () {
+                      openPair();
+                    },
+                  },
+                  callListProps: {
+                    items: callItems,
+                    selectedId: activeId,
+                    onSelect: function (id) {
+                      writeUrl(SCREENS.call, id);
+                    },
+                  },
+                  callDetailsProps: {
+                    call: selectedCall,
+                    onBack: function () {
+                      writeUrl(SCREENS.calls);
+                    },
+                    onMessage: function (call) {
+                      if (call && call.peerId) writeUrl(SCREENS.chat, call.peerId);
+                    },
+                    onCallBack: function (call) {
+                      if (call && call.peerId) startCall(call.kind || "voice", call.peerId);
+                    },
+                  },
                   pairingProps: {
                     theme,
-                    phase: connectionValue.phase,
+                    phase: pairingConnection.phase,
                     profile: profileValue,
-                    localCode: connectionValue.localCode,
-                    statusBanner: connectionValue.statusBanner,
+                    localCode: pairingConnection.localCode,
+                    statusBanner: pairingConnection.statusBanner,
                     minting,
                     onProfileContinue: pairingApi.handleProfileContinue,
                     onPasteCode: pairingApi.handlePasteCode,
                     onRemint: () => pairingApi.mintInvite(getProfile()),
                     onEditProfile: profileValue.completed ? openProfile : null,
+                    onBack: function () {
+                      writeUrl(SCREENS.chats);
+                    },
                   },
                   threadProps: {
                     theme,
-                    peer: connectionValue.peer || {},
-                    connected,
-                    online: connected && peer.isOpen(),
-                    typing: peerTyping,
-                    messages: messageList,
+                    peer: activePeer || {},
+                    connected: true,
+                    online: activeConnected,
+                    typing: Boolean(peerTyping[activeId]),
+                    messages: threadMessages,
                     incomingOpen,
                     incomingKind,
                     onSend: handleSend,
                     onAttach: files.handleAttach,
                     onTyping: handleTyping,
-                    onVoice: () => calls.startOutboundCall("voice"),
-                    onVideo: () => calls.startOutboundCall("video"),
+                    onVoice: () => startCall("voice", activeId),
+                    onVideo: () => startCall("video", activeId),
                     onLock,
-                    onPeerClick: openContact,
+                    onPeerClick: function () {
+                      if (activeId) writeUrl(SCREENS.contact, activeId);
+                    },
                     onCancelFile: files.handleCancelFile,
                     onAcceptIncoming: calls.acceptIncoming,
                     onDeclineIncoming: calls.declineIncoming,
@@ -523,47 +899,67 @@ BP.module(
                       },
                       {
                         label: "Contact info",
-                        onClick: openContact,
+                        onClick: function () {
+                          if (activeId) writeUrl(SCREENS.contact, activeId);
+                        },
                       },
+                      !activeConnected
+                        ? {
+                            label: "Connect",
+                            onClick: function () {
+                              openPair(activeId || undefined);
+                            },
+                          }
+                        : {
+                            label: "Disconnect",
+                            danger: true,
+                            onClick: function () {
+                              setPairingSlot(activeId);
+                              pairingApi.handleDisconnect({ remint: false });
+                            },
+                          },
                       {
                         label: "Clear history",
                         danger: true,
                         onClick: () => setConfirmClear(true),
                       },
-                      {
-                        label: "Disconnect",
-                        danger: true,
-                        onClick: () => {
-                          pairingApi.handleDisconnect();
-                          writeUrl(SCREENS.pair, "replace");
-                        },
-                      },
-                    ],
+                    ].filter(Boolean),
                   },
                   profileProps: {
                     theme,
                     profile: profileValue,
                     icePresets: ICE_PRESETS,
                     error: profileError,
-                    onBack: goBackFromOverlay,
+                    onBack: function () {
+                      writeUrl(SCREENS.chats);
+                    },
                     onSave: saveProfile,
                   },
                   contactProps: {
                     theme,
-                    contact: connectionValue.peer,
-                    online: connected && peer.isOpen(),
-                    onBack: goBackFromOverlay,
+                    contact: activePeer,
+                    online: activeConnected,
+                    onBack: function () {
+                      writeUrl(SCREENS.contacts);
+                    },
+                    onMessage: function () {
+                      if (activeId) writeUrl(SCREENS.chat, activeId);
+                    },
                   },
                   callProps: {
                     open: callOpen,
-                    peer: connectionValue.peer || {},
+                    peer:
+                      (callPeerId &&
+                        directory.findPeer(currentDir, callPeerId)) ||
+                      activePeer ||
+                      {},
                     kind: callKind,
                     phase: callPhase,
                     minimized: callMinimized,
                     sharing,
                     localStream: peer.getLocalStream(),
                     remoteStream: peer.getRemoteStream(),
-                    onEnd: calls.endCall,
+                    onEnd: endCallAndRecord,
                     onToggleMinimize: () => setCallMinimized(!callMinimized),
                     onToggleMute: (enabled) => peer.setMicEnabled(enabled),
                     onToggleCamera: (enabled) => peer.setCamEnabled(enabled),

@@ -33,9 +33,32 @@ BP.module(
     function createPairingActions(deps) {
       var mintingInFlight = false;
 
+      function getPeerId() {
+        return typeof deps.getPeerId === "function"
+          ? deps.getPeerId()
+          : "default";
+      }
+
+      function isHelloSent(id) {
+        var cur = deps.helloSentRef.current;
+        if (cur && typeof cur === "object" && !Array.isArray(cur)) {
+          return Boolean(cur[id]);
+        }
+        return Boolean(cur);
+      }
+
+      function setHelloSent(id, value) {
+        var cur = deps.helloSentRef.current;
+        if (cur && typeof cur === "object" && !Array.isArray(cur)) {
+          cur[id] = Boolean(value);
+          return;
+        }
+        deps.helloSentRef.current = Boolean(value);
+      }
+
       function peerHasSession() {
         try {
-          var status = deps.peer.status && deps.peer.status();
+          var status = deps.peer.status && deps.peer.status(getPeerId());
           return !!(status && status.hasSession);
         } catch (e) {
           return false;
@@ -46,9 +69,10 @@ BP.module(
         if (mintingInFlight) return;
         mintingInFlight = true;
         deps.setMinting(true);
+        var id = getPeerId();
         deps.peer.setIcePreset(nextProfile.icePreset || "public");
         deps.peer
-          .createInvite()
+          .createInvite(id)
           .then(function (code) {
             mintingInFlight = false;
             var cur = deps.getConnection();
@@ -133,6 +157,7 @@ BP.module(
           });
         }
 
+        var id = getPeerId();
         if (bundle.type === "offer") {
           deps.setConnection(
             beginConnecting(
@@ -142,7 +167,7 @@ BP.module(
           );
           deps.peer.setIcePreset(profileValue.icePreset || "public");
           deps.peer
-            .acceptInvite(trimmed)
+            .acceptInvite(trimmed, id)
             .then(function (reply) {
               deps.setConnection({
                 ...withReplyCode(cur, reply),
@@ -158,7 +183,7 @@ BP.module(
         if (bundle.type === "answer") {
           deps.setConnection(beginConnecting(cur, "Finishing handshake…"));
           deps.peer
-            .acceptReply(trimmed)
+            .acceptReply(trimmed, id)
             .then(function () {
               deps.setConnection(
                 beginConnecting(cur, "Waiting for data channel…"),
@@ -209,11 +234,12 @@ BP.module(
         return applyTrimmed(raw);
       }
 
-      function sendHello() {
-        if (deps.helloSentRef.current) return;
-        deps.helloSentRef.current = true;
+      function sendHello(peerIdArg) {
+        var id = peerIdArg != null ? String(peerIdArg) : getPeerId();
+        if (isHelloSent(id)) return;
+        setHelloSent(id, true);
         var p = deps.getProfile();
-        deps.safeSend(frames.hello(p));
+        deps.safeSend(frames.hello(p), id);
         var cur = deps.getConnection();
         if (cur.phase !== PHASES.connected) {
           deps.setConnection(
@@ -222,17 +248,20 @@ BP.module(
         }
       }
 
-      function handleDisconnect() {
+      function handleDisconnect(opts) {
         if (deps.unpairingRef && deps.unpairingRef.current) return;
         if (deps.unpairingRef) deps.unpairingRef.current = true;
+        var remint = !opts || opts.remint !== false;
         try {
+          var id = getPeerId();
           deps.endCall();
           deps.setIncomingOpen(false);
-          deps.helloSentRef.current = false;
-          deps.peer.reset();
+          setHelloSent(id, false);
+          if (deps.peer.resetPeer) deps.peer.resetPeer(id);
+          else deps.peer.reset();
           var next = disconnect(deps.getConnection(), "");
           deps.setConnection(next);
-          mintInvite(deps.getProfile());
+          if (remint) mintInvite(deps.getProfile());
         } finally {
           if (deps.unpairingRef) deps.unpairingRef.current = false;
         }

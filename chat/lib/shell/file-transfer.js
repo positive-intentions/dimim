@@ -144,7 +144,13 @@ BP.module(
      */
     function createFileTransfer(deps) {
       function handleAttach(fileMeta, fileObj) {
-        if (!deps.canCompose(deps.getConnection())) return;
+        if (
+          !(typeof deps.canCompose === "function"
+            ? deps.canCompose(deps.getConnection())
+            : false)
+        ) {
+          return;
+        }
         var file = fileObj || fileMeta;
         var size = Number(file && file.size) || 0;
         if (size > frames.fileMaxBytes()) {

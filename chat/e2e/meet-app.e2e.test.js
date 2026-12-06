@@ -27,24 +27,20 @@
       if (t.indexOf("Decrypting") >= 0 || t.indexOf("Opening vault") >= 0) {
         return null;
       }
-      return page.query("dimim-pairing-wizard") || page.query("dimim-meet-layout");
+      return page.query("dimui-profile") || page.query("dimim-meet-layout");
     }, 30000);
 
-    await page.wait("dimim-pairing-wizard", 30000);
-    var profileFields = page.queryAll("dimui-text-field");
+    await page.wait("dimui-profile", 30000);
+    var profile = page.query("dimui-profile");
+    var profileFields = profile.shadowRoot.querySelectorAll("dimui-text-field");
     expect(profileFields.length).toBeGreaterThan(1);
     await page.fill(profileFields[0], "Ada");
     await page.fill(profileFields[1], "ada");
-    await page
-      .wait(function () {
-        var wizard = page.query("dimim-pairing-wizard");
-        if (!wizard || !wizard.shadowRoot) return null;
-        var btn = wizard.shadowRoot.querySelector("dimui-button");
-        return btn || null;
-      }, 10000)
-      .then(function (btn) {
-        return page.click(btn);
-      });
+    await page.click(profile.shadowRoot.querySelector("dimui-button"));
+
+    await page.wait("dimui-chat-list", 30000);
+    var fab = await page.wait("dimui-fab", 15000);
+    await page.click(fab);
 
     await page.wait(function () {
       var text = page.text("dimim-pairing-wizard") || "";
@@ -58,9 +54,6 @@
       return code.indexOf("wu1:") === 0 ? code : null;
     }, 60000);
 
-    // No demo peer — full connect is covered by p2p.e2e.test.js.
-    // Reload unlock by opening a fresh page with vault flag set is heavy;
-    // assert invite UI is the handshake surface instead.
     expect(page.query("dimim-share-code-panel")).toBeTruthy();
     expect(page.query("dimui-chat-thread")).toBe(null);
   });

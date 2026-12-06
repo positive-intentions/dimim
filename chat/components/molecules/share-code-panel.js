@@ -29,6 +29,8 @@ BP.module(
         display: flex;
         flex-direction: column;
         gap: 0.85rem;
+        min-width: 0;
+        max-width: 100%;
       }
 
       .qr {
@@ -52,15 +54,14 @@ BP.module(
         padding: 1rem;
       }
 
-      .code {
+      .invite-code {
+        margin: 0;
+        min-width: 0;
+        max-width: 100%;
+      }
+
+      .invite-code dimui-text-field {
         font-family: ui-monospace, Menlo, monospace;
-        font-size: 0.8rem;
-        word-break: break-all;
-        color: var(--chat-text, #e2e8f0);
-        background: var(--chat-surface-2, #1e293b);
-        border-radius: 10px;
-        padding: 0.65rem 0.75rem;
-        border: 1px solid var(--chat-border, #334155);
       }
 
       .row {
@@ -73,6 +74,8 @@ BP.module(
         display: flex;
         flex-direction: column;
         gap: 0.5rem;
+        min-width: 0;
+        max-width: 100%;
       }
 
       .busy {
@@ -249,8 +252,22 @@ BP.module(
                     </div>`
               }
             </div>
-            <div class="code" data-invite-code="${localCode}">
-              ${minting ? "Minting invite…" : localCode || "—"}
+            <div class="invite-code" data-invite-code="${localCode}">
+              <dimui-text-field
+                .props="${{
+                  id: "invite-code",
+                  label: "Connection string",
+                  value: minting ? "" : localCode,
+                  placeholder: minting ? "Minting invite…" : "—",
+                  readOnly: true,
+                  endAdornment: {
+                    name: "copy",
+                    label: copied ? "Copied" : "Copy code",
+                    disabled: !localCode || minting,
+                    onClick: copy,
+                  },
+                }}"
+              />
             </div>
             ${minting ? tpl`<div class="busy">Gathering ICE candidates…</div>` : null}
             <div class="row">

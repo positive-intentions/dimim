@@ -37,6 +37,8 @@ BP.module(
 
       .card {
         width: min(440px, 100%);
+        max-width: 100%;
+        min-width: 0;
         margin: auto;
         background: var(--chat-surface);
         border: 1px solid var(--chat-border);

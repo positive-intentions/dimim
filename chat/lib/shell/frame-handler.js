@@ -14,13 +14,16 @@ BP.module(
      *   setPeerTyping: Function,
      *   handleCallFrame: Function,
      *   handleCallSdpFrame: Function,
-     *   handleInboundFileFrame: Function
+     *   handleInboundFileFrame: Function,
+     *   onHello?: Function,
+     *   peerId?: string
      * }} deps
      */
     function createFrameHandler(deps) {
-      return function handleFrame(raw) {
+      return function handleFrame(raw, peerId) {
         var frame = frames.decode(raw);
         if (!frame) return;
+        var id = peerId != null ? peerId : deps.peerId;
 
         if (frame.type === "hello") {
           var peerInfo = {
@@ -28,6 +31,10 @@ BP.module(
             displayName: String(frame.displayName || "Peer"),
             handle: String(frame.handle || ""),
           };
+          if (typeof deps.onHello === "function") {
+            deps.onHello(peerInfo, id);
+            return;
+          }
           var cur = deps.getConnection();
           deps.setConnection(finishConnected(cur, peerInfo));
           return;
@@ -40,14 +47,14 @@ BP.module(
           msg.status = "delivered";
           deps.patchMessages(function (list) {
             return list.concat([msg]);
-          });
-          deps.safeSend(frames.receipt(msg.id, "delivered"));
-          deps.safeSend(frames.receipt(msg.id, "read"));
+          }, id);
+          deps.safeSend(frames.receipt(msg.id, "delivered"), id);
+          deps.safeSend(frames.receipt(msg.id, "read"), id);
           return;
         }
 
         if (frame.type === "typing") {
-          deps.setPeerTyping(Boolean(frame.on));
+          deps.setPeerTyping(Boolean(frame.on), id);
           return;
         }
 
@@ -60,22 +67,22 @@ BP.module(
                 status: frame.status === "read" ? "read" : "delivered",
               };
             });
-          });
+          }, id);
           return;
         }
 
         if (frame.type === "call") {
-          deps.handleCallFrame(frame);
+          deps.handleCallFrame(frame, id);
           return;
         }
 
         if (frame.type === "callSdp") {
-          deps.handleCallSdpFrame(frame);
+          deps.handleCallSdpFrame(frame, id);
           return;
         }
 
         if (frame.type === "file") {
-          deps.handleInboundFileFrame(frame);
+          deps.handleInboundFileFrame(frame, id);
         }
       };
     }

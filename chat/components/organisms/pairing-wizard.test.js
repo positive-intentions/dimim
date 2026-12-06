@@ -78,7 +78,12 @@
     share.shadowRoot.querySelector(".edit-profile button").click();
     expect(editClicked).toBe(true);
     var panel = share.shadowRoot.querySelector("dimim-share-code-panel");
-    expect(shadowText(panel)).toContain("wu1:share");
+    var inviteWrap = panel.shadowRoot.querySelector("[data-invite-code]");
+    expect(inviteWrap.getAttribute("data-invite-code")).toBe("wu1:share");
+    var inviteInput = panel.shadowRoot
+      .querySelector(".invite-code dimui-text-field")
+      .shadowRoot.querySelector("input");
+    expect(inviteInput.value).toBe("wu1:share");
     var remintBtn = Array.prototype.find.call(
       panel.shadowRoot.querySelectorAll("dimui-button"),
       function (b) {

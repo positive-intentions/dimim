@@ -100,12 +100,20 @@
     }, 60000);
   }
 
+  function pasteField(panel) {
+    return (
+      (panel.shadowRoot &&
+        panel.shadowRoot.querySelector(".paste-row dimui-text-field")) ||
+      null
+    );
+  }
+
   function pasteCode(page, code) {
     return page
       .wait("dimim-share-code-panel", 30000)
       .then(function () {
         var panel = page.query("dimim-share-code-panel");
-        var field = panel.shadowRoot.querySelector("dimui-text-field");
+        var field = pasteField(panel);
         if (!field) {
           var toggle = Array.prototype.find.call(
             panel.shadowRoot.querySelectorAll("dimui-button"),
@@ -123,7 +131,7 @@
           ) {
             return page.click(toggle).then(function () {
               return page.wait(function () {
-                return panel.shadowRoot.querySelector("dimui-text-field");
+                return pasteField(panel);
               }, 5000);
             });
           }
@@ -132,7 +140,7 @@
       })
       .then(function () {
         var panel = page.query("dimim-share-code-panel");
-        var field = panel.shadowRoot.querySelector("dimui-text-field");
+        var field = pasteField(panel);
         if (!field) throw new Error("pasteCode: paste field missing");
         return page
           .fill(field, code)
@@ -182,33 +190,54 @@
   }
 
   function completeProfile(page, displayName, handle) {
-    return page.wait("dimim-pairing-wizard", 30000).then(function () {
-      return page
-        .wait(function () {
-          var text = page.text("dimim-pairing-wizard") || "";
-          return text.indexOf("Set up your profile") >= 0 ? true : null;
-        }, 15000)
-        .then(function () {
-          var fields = page.queryAll("dimui-text-field");
-          return page.fill(fields[0], displayName).then(function () {
-            return page.fill(fields[1], handle);
-          });
-        })
-        .then(function () {
-          var wizard = page.query("dimim-pairing-wizard");
-          var btn = wizard.shadowRoot.querySelector("dimui-button");
-          return page.click(btn);
-        })
-        .then(function () {
-          return page.wait(function () {
-            var text = page.text("dimim-pairing-wizard") || "";
-            return text.indexOf("Share your invite") >= 0 ||
-              text.indexOf("Share your reply") >= 0
-              ? true
-              : null;
-          }, 30000);
+    return page
+      .wait("dimui-profile", 30000)
+      .then(function () {
+        var profile = page.query("dimui-profile");
+        var fields =
+          (profile &&
+            profile.shadowRoot &&
+            profile.shadowRoot.querySelectorAll("dimui-text-field")) ||
+          [];
+        return page.fill(fields[0], displayName).then(function () {
+          return page.fill(fields[1], handle);
         });
-    });
+      })
+      .then(function () {
+        var profile = page.query("dimui-profile");
+        var btn =
+          profile &&
+          profile.shadowRoot &&
+          profile.shadowRoot.querySelector("dimui-button");
+        return page.click(btn);
+      })
+      .then(function () {
+        return page.wait("dimui-chat-list", 30000);
+      })
+      .then(function () {
+        return openPair(page);
+      });
+  }
+
+  function openPair(page) {
+    return page
+      .wait(function () {
+        var fab = page.query("dimui-fab");
+        return fab || null;
+      }, 15000)
+      .then(function (fab) {
+        return page.click(fab);
+      })
+      .then(function () {
+        return page.wait(function () {
+          var text = page.text("dimim-pairing-wizard") || "";
+          return text.indexOf("Share your invite") >= 0 ||
+            text.indexOf("Share your reply") >= 0 ||
+            text.indexOf("Set up your profile") >= 0
+            ? true
+            : null;
+        }, 30000);
+      });
   }
 
   function sendChat(page, body) {
@@ -344,6 +373,7 @@
     pasteCode: pasteCode,
     createVault: createVault,
     completeProfile: completeProfile,
+    openPair: openPair,
     sendChat: sendChat,
     sleep: sleep,
     hashPathname: hashPathname,

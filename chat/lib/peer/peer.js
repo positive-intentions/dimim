@@ -68,13 +68,20 @@ BP.module("chat/lib/peer", [], function () {
   var iceConfig = { iceServers: ICE_PRESETS.public.iceServers.slice() };
   var iceWaitMs = ICE_PRESETS.public.iceWaitMs;
 
-  var session = null;
+  var DEFAULT_PEER = "default";
+  var sessions = {};
+  var mediaPeerId = DEFAULT_PEER;
   var handlers = {
     onMessage: null,
     onOpen: null,
     onClose: null,
     onTrack: null,
   };
+
+  function resolvePeerId(peerId) {
+    if (peerId == null || peerId === "") return DEFAULT_PEER;
+    return String(peerId);
+  }
 
   function cloneServers(servers) {
     return (servers || []).map(function (s) {
@@ -107,9 +114,14 @@ BP.module("chat/lib/peer", [], function () {
     };
   }
 
-  function getSession() {
-    if (!session) session = makeSession();
-    return session;
+  function getSession(peerId) {
+    var id = resolvePeerId(peerId);
+    if (!sessions[id]) sessions[id] = makeSession();
+    return sessions[id];
+  }
+
+  function mediaSession(peerId) {
+    return getSession(peerId != null ? peerId : mediaPeerId);
   }
 
   function stopStream(stream) {
@@ -261,23 +273,25 @@ BP.module("chat/lib/peer", [], function () {
       });
   }
 
-  function wireChannel(s, channel) {
+  function wireChannel(s, channel, peerId) {
+    var id = resolvePeerId(peerId);
     s.dc = channel;
     s.dc.onopen = function () {
-      if (handlers.onOpen) handlers.onOpen();
+      if (handlers.onOpen) handlers.onOpen(id);
     };
     s.dc.onclose = function () {
-      if (handlers.onClose) handlers.onClose();
+      if (handlers.onClose) handlers.onClose(id);
     };
     s.dc.onmessage = function (ev) {
       var text = typeof ev.data === "string" ? ev.data : "";
       s.pending.push(text);
-      if (handlers.onMessage) handlers.onMessage(text);
+      if (handlers.onMessage) handlers.onMessage(text, id);
     };
-    if (s.dc.readyState === "open" && handlers.onOpen) handlers.onOpen();
+    if (s.dc.readyState === "open" && handlers.onOpen) handlers.onOpen(id);
   }
 
-  function wirePcMedia(s, connection) {
+  function wirePcMedia(s, connection, peerId) {
+    var id = resolvePeerId(peerId);
     connection.ontrack = function (ev) {
       var remote = ensureRemoteStream(s);
       var track = ev.track;
@@ -286,7 +300,7 @@ BP.module("chat/lib/peer", [], function () {
           remote.addTrack(track);
         } catch (e) {}
       }
-      if (handlers.onTrack) handlers.onTrack(remote);
+      if (handlers.onTrack) handlers.onTrack(remote, id);
     };
   }
 
@@ -315,11 +329,45 @@ BP.module("chat/lib/peer", [], function () {
     s.pending.length = 0;
   }
 
-  function reset() {
-    if (session) {
-      resetSession(session);
-      session = null;
+  function resetPeer(peerId) {
+    var id = resolvePeerId(peerId);
+    if (sessions[id]) {
+      resetSession(sessions[id]);
+      delete sessions[id];
     }
+    if (mediaPeerId === id) mediaPeerId = DEFAULT_PEER;
+  }
+
+  function reset(peerId) {
+    if (arguments.length > 0 && peerId != null) {
+      resetPeer(peerId);
+      return;
+    }
+    Object.keys(sessions).forEach(function (id) {
+      resetSession(sessions[id]);
+    });
+    sessions = {};
+    mediaPeerId = DEFAULT_PEER;
+  }
+
+  function renameSession(fromId, toId) {
+    fromId = resolvePeerId(fromId);
+    toId = resolvePeerId(toId);
+    if (fromId === toId) return toId;
+    if (!sessions[fromId]) return toId;
+    if (sessions[toId]) resetPeer(toId);
+    sessions[toId] = sessions[fromId];
+    delete sessions[fromId];
+    if (mediaPeerId === fromId) mediaPeerId = toId;
+    var s = sessions[toId];
+    if (s && s.dc) wireChannel(s, s.dc, toId);
+    if (s && s.pc) wirePcMedia(s, s.pc, toId);
+    return toId;
+  }
+
+  function setMediaPeer(peerId) {
+    mediaPeerId = resolvePeerId(peerId);
+    return mediaPeerId;
   }
 
   function setHandlers(next) {
@@ -328,21 +376,25 @@ BP.module("chat/lib/peer", [], function () {
     if (next.onOpen) handlers.onOpen = next.onOpen;
     if (next.onClose) handlers.onClose = next.onClose;
     if (next.onTrack) handlers.onTrack = next.onTrack;
-    var s = session;
-    if (s && s.dc && s.dc.readyState === "open" && handlers.onOpen) {
-      handlers.onOpen();
-    }
+    Object.keys(sessions).forEach(function (id) {
+      var s = sessions[id];
+      if (s && s.dc && s.dc.readyState === "open" && handlers.onOpen) {
+        handlers.onOpen(id);
+      }
+    });
   }
 
-  function createInvite() {
+  function createInvite(peerId) {
     requireRtc();
-    reset();
-    var s = getSession();
+    var id = resolvePeerId(peerId);
+    resetPeer(id);
+    var s = getSession(id);
+    mediaPeerId = id;
     s.polite = false;
     s.pc = new RTCPeerConnection(iceConfig);
     attachIceListener(s, s.pc);
-    wirePcMedia(s, s.pc);
-    wireChannel(s, s.pc.createDataChannel("chat"));
+    wirePcMedia(s, s.pc, id);
+    wireChannel(s, s.pc.createDataChannel("chat"), id);
     return s.pc
       .createOffer()
       .then(function (offer) {
@@ -356,20 +408,22 @@ BP.module("chat/lib/peer", [], function () {
       });
   }
 
-  function acceptInvite(raw) {
+  function acceptInvite(raw, peerId) {
     requireRtc();
     var bundle = parseBundle(raw);
     if (bundle.type !== "offer") {
       throw new Error("expected an offer invite");
     }
-    reset();
-    var s = getSession();
+    var id = resolvePeerId(peerId);
+    resetPeer(id);
+    var s = getSession(id);
+    mediaPeerId = id;
     s.polite = true;
     s.pc = new RTCPeerConnection(iceConfig);
     attachIceListener(s, s.pc);
-    wirePcMedia(s, s.pc);
+    wirePcMedia(s, s.pc, id);
     s.pc.ondatachannel = function (ev) {
-      wireChannel(s, ev.channel);
+      wireChannel(s, ev.channel, id);
     };
     return applyRemote(s, bundle)
       .then(function () {
@@ -386,9 +440,9 @@ BP.module("chat/lib/peer", [], function () {
       });
   }
 
-  function acceptReply(raw) {
+  function acceptReply(raw, peerId) {
     requireRtc();
-    var s = getSession();
+    var s = getSession(peerId);
     if (!s.pc) throw new Error("no local session — create an invite first");
     var bundle = parseBundle(raw);
     if (bundle.type !== "answer") {
@@ -397,21 +451,35 @@ BP.module("chat/lib/peer", [], function () {
     return applyRemote(s, bundle);
   }
 
-  function send(text) {
-    var s = getSession();
+  function send(text, peerId) {
+    var s = getSession(peerId);
     if (!s.dc || s.dc.readyState !== "open") {
       throw new Error("data channel is not open");
     }
     s.dc.send(String(text));
   }
 
-  function isOpen() {
-    var s = session;
+  function isOpen(peerId) {
+    var s = sessions[resolvePeerId(peerId)];
     return !!(s && s.dc && s.dc.readyState === "open");
   }
 
-  function status() {
-    var s = session;
+  function status(peerId) {
+    if (peerId == null || peerId === "") {
+      var ids = Object.keys(sessions);
+      for (var i = 0; i < ids.length; i++) {
+        if (sessions[ids[i]] && sessions[ids[i]].pc) {
+          return status(ids[i]);
+        }
+      }
+      return {
+        hasSession: false,
+        open: false,
+        dataChannel: "none",
+        iceGathering: "none",
+      };
+    }
+    var s = sessions[resolvePeerId(peerId)];
     if (!s || !s.pc) {
       return {
         hasSession: false,
@@ -429,16 +497,19 @@ BP.module("chat/lib/peer", [], function () {
     };
   }
 
-  function getLocalStream() {
-    return session && session.localStream;
+  function getLocalStream(peerId) {
+    var s = mediaSession(peerId);
+    return s && s.localStream;
   }
 
-  function getRemoteStream() {
-    return session ? ensureRemoteStream(session) : null;
+  function getRemoteStream(peerId) {
+    var s = mediaSession(peerId);
+    return s ? ensureRemoteStream(s) : null;
   }
 
-  function getShareStream() {
-    return session && session.shareStream;
+  function getShareStream(peerId) {
+    var s = mediaSession(peerId);
+    return s && s.shareStream;
   }
 
   function addOrReplaceKind(s, stream, kind) {
@@ -457,8 +528,10 @@ BP.module("chat/lib/peer", [], function () {
     return Promise.resolve();
   }
 
-  function startMicCam(opts) {
-    var s = getSession();
+  function startMicCam(opts, peerId) {
+    var id = resolvePeerId(peerId != null ? peerId : mediaPeerId);
+    mediaPeerId = id;
+    var s = getSession(id);
     if (!s.pc) return Promise.reject(new Error("no local session"));
     var audio = !opts || opts.audio !== false;
     var video = !!(opts && opts.video);
@@ -488,8 +561,8 @@ BP.module("chat/lib/peer", [], function () {
       });
   }
 
-  function startShare() {
-    var s = getSession();
+  function startShare(peerId) {
+    var s = mediaSession(peerId);
     if (!s.pc) return Promise.reject(new Error("no local session"));
     if (
       !navigator.mediaDevices ||
@@ -507,15 +580,15 @@ BP.module("chat/lib/peer", [], function () {
       });
   }
 
-  function stopShare() {
-    var s = getSession();
+  function stopShare(peerId) {
+    var s = mediaSession(peerId);
     stopStream(s.shareStream);
     s.shareStream = null;
     return Promise.resolve();
   }
 
-  function stopMedia() {
-    var s = getSession();
+  function stopMedia(peerId) {
+    var s = mediaSession(peerId);
     if (s.pc && s.pc.getSenders) {
       s.pc.getSenders().forEach(function (sender) {
         if (sender.track) {
@@ -538,8 +611,8 @@ BP.module("chat/lib/peer", [], function () {
     return Promise.resolve();
   }
 
-  function setMicEnabled(enabled) {
-    var s = getSession();
+  function setMicEnabled(enabled, peerId) {
+    var s = mediaSession(peerId);
     if (s.localStream) {
       s.localStream.getAudioTracks().forEach(function (t) {
         t.enabled = !!enabled;
@@ -547,8 +620,8 @@ BP.module("chat/lib/peer", [], function () {
     }
   }
 
-  function setCamEnabled(enabled) {
-    var s = getSession();
+  function setCamEnabled(enabled, peerId) {
+    var s = mediaSession(peerId);
     if (s.localStream) {
       s.localStream.getVideoTracks().forEach(function (t) {
         t.enabled = !!enabled;
@@ -556,8 +629,8 @@ BP.module("chat/lib/peer", [], function () {
     }
   }
 
-  function renegotiateOffer() {
-    var s = getSession();
+  function renegotiateOffer(peerId) {
+    var s = mediaSession(peerId);
     if (!s.pc) return Promise.reject(new Error("no local session"));
     s.makingOffer = true;
     attachIceListener(s, s.pc);
@@ -577,8 +650,8 @@ BP.module("chat/lib/peer", [], function () {
       });
   }
 
-  function acceptRemoteSdp(raw) {
-    var s = getSession();
+  function acceptRemoteSdp(raw, peerId) {
+    var s = mediaSession(peerId);
     if (!s.pc) return Promise.reject(new Error("no local session"));
     var bundle = parseBundle(raw);
     var offerCollision =
@@ -616,6 +689,7 @@ BP.module("chat/lib/peer", [], function () {
   }
 
   return {
+    DEFAULT_PEER: DEFAULT_PEER,
     ICE_PRESETS: ICE_PRESETS,
     setIcePreset: setIcePreset,
     setIceWaitMs: setIceWaitMs,
@@ -630,6 +704,9 @@ BP.module("chat/lib/peer", [], function () {
     status: status,
     setHandlers: setHandlers,
     reset: reset,
+    resetPeer: resetPeer,
+    renameSession: renameSession,
+    setMediaPeer: setMediaPeer,
     startMicCam: startMicCam,
     startShare: startShare,
     stopShare: stopShare,

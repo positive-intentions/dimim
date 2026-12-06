@@ -36,6 +36,24 @@
     return btn;
   }
 
+  function inviteInput(el) {
+    var field = el.shadowRoot.querySelector(".invite-code dimui-text-field");
+    return field && field.shadowRoot && field.shadowRoot.querySelector("input");
+  }
+
+  function pasteInput(el) {
+    var field = el.shadowRoot.querySelector(".paste-row dimui-text-field");
+    return field && field.shadowRoot && field.shadowRoot.querySelector("input");
+  }
+
+  function clickInviteCopyIcon(el) {
+    var field = el.shadowRoot.querySelector(".invite-code dimui-text-field");
+    var iconBtn = field.shadowRoot.querySelector("dimui-icon-button");
+    expect(Boolean(iconBtn)).toBe(true);
+    iconBtn.shadowRoot.querySelector("button").click();
+    return iconBtn;
+  }
+
   test("share-code-panel actions", async function () {
     await BP.require("chat/components/molecules/share-code-panel");
     var qrPng = await BP.require("chat/lib/qr-png");
@@ -64,8 +82,12 @@
     var pasted = null;
     var scanned = false;
     var reminted = 0;
+    var copiedPayload = null;
     var el = await mount("dimim-share-code-panel", {
       localCode: "wu1:testdemo",
+      onCopy: function (code) {
+        copiedPayload = code;
+      },
       onPasteCode: function (code) {
         pasted = code;
       },
@@ -76,9 +98,12 @@
         reminted += 1;
       },
     });
-    expect(shadowText(el)).toContain("wu1:testdemo");
     var codeEl = el.shadowRoot.querySelector("[data-invite-code]");
     expect(codeEl.getAttribute("data-invite-code")).toBe("wu1:testdemo");
+    var invite = inviteInput(el);
+    expect(Boolean(invite)).toBe(true);
+    expect(invite.value).toBe("wu1:testdemo");
+    expect(invite.readOnly).toBe(true);
     await flush(el);
     await sleep(40);
     var qr = el.shadowRoot.querySelector("dimui-qr-code");
@@ -110,18 +135,25 @@
     expect(Boolean(showPaste)).toBe(true);
     showPaste.shadowRoot.querySelector("button").click();
     await flush(el);
-    expect(Boolean(el.shadowRoot.querySelector("dimui-text-field"))).toBe(true);
+    expect(Boolean(pasteInput(el))).toBe(true);
 
-    var field = el.shadowRoot.querySelector("dimui-text-field");
-    var input = field.shadowRoot.querySelector("input");
+    var input = pasteInput(el);
     input.value = "wu1:peer";
     input.dispatchEvent(new Event("input", { bubbles: true }));
     await flush(el);
     clickButton(el, "Use pasted");
     expect(pasted).toBe("wu1:peer");
 
+    // Secondary labeled button first (label flips to "Copied" after).
+    copiedPayload = null;
     clickButton(el, "Copy code");
     await flush(el);
+    expect(copiedPayload).toBe("wu1:testdemo");
+
+    copiedPayload = null;
+    clickInviteCopyIcon(el);
+    await flush(el);
+    expect(copiedPayload).toBe("wu1:testdemo");
 
     decodeMod.decodeImageFile = async function () {
       return "wu1:from-upload";
@@ -154,7 +186,10 @@
       minting: true,
       onRemint: function () {},
     });
-    expect(shadowText(minting)).toContain("Minting invite");
+    expect(shadowText(minting)).toContain("Gathering ICE");
+    var mintingInvite = inviteInput(minting);
+    expect(Boolean(mintingInvite)).toBe(true);
+    expect(mintingInvite.placeholder).toContain("Minting invite");
     var mintingRemint = findButton(minting, "New QR code");
     expect(Boolean(mintingRemint)).toBe(true);
     expect(
