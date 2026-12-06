@@ -98,6 +98,8 @@
         reminted += 1;
       },
     });
+    expect(Boolean(el.shadowRoot.querySelector(".qr-col"))).toBe(true);
+    expect(Boolean(el.shadowRoot.querySelector(".details-col"))).toBe(true);
     var codeEl = el.shadowRoot.querySelector("[data-invite-code]");
     expect(codeEl.getAttribute("data-invite-code")).toBe("wu1:testdemo");
     var invite = inviteInput(el);

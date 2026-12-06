@@ -33,11 +33,42 @@ BP.module(
         max-width: 100%;
       }
 
+      .qr-col {
+        min-width: 0;
+      }
+
+      .details-col {
+        display: flex;
+        flex-direction: column;
+        gap: 0.85rem;
+        min-width: 0;
+        max-width: 100%;
+      }
+
       .qr {
         width: min(236px, 70vw);
         margin: 0 auto;
         display: grid;
         place-items: center;
+      }
+
+      @media (min-width: 720px) {
+        .panel {
+          display: grid;
+          grid-template-columns: auto minmax(0, 1fr);
+          gap: 1.25rem;
+          align-items: start;
+        }
+
+        .qr-col {
+          display: flex;
+          justify-content: center;
+          align-items: flex-start;
+        }
+
+        .qr {
+          margin: 0;
+        }
       }
 
       .qr-placeholder {
@@ -228,145 +259,149 @@ BP.module(
 
         return tpl`
           <div class="panel" ref=${panelRef}>
-            <div class="qr">
-              ${
-                localCode && qrValue
-                  ? tpl`<dimui-qr-code
-                      .props="${{
-                        value: qrValue,
-                        size: 220,
-                        level: "L",
-                        alt: "Invite QR code",
-                      }}"
-                    />`
-                  : tpl`<div class="qr-placeholder" aria-hidden="true">
-                      ${
-                        minting
-                          ? "Minting…"
-                          : localCode
-                            ? qrBusy
-                              ? "Preparing QR…"
-                              : "QR unavailable — copy the code"
-                            : "Waiting for invite…"
-                      }
-                    </div>`
-              }
+            <div class="qr-col">
+              <div class="qr">
+                ${
+                  localCode && qrValue
+                    ? tpl`<dimui-qr-code
+                        .props="${{
+                          value: qrValue,
+                          size: 220,
+                          level: "L",
+                          alt: "Invite QR code",
+                        }}"
+                      />`
+                    : tpl`<div class="qr-placeholder" aria-hidden="true">
+                        ${
+                          minting
+                            ? "Minting…"
+                            : localCode
+                              ? qrBusy
+                                ? "Preparing QR…"
+                                : "QR unavailable — copy the code"
+                              : "Waiting for invite…"
+                        }
+                      </div>`
+                }
+              </div>
             </div>
-            <div class="invite-code" data-invite-code="${localCode}">
-              <dimui-text-field
-                .props="${{
-                  id: "invite-code",
-                  label: "Connection string",
-                  value: minting ? "" : localCode,
-                  placeholder: minting ? "Minting invite…" : "—",
-                  readOnly: true,
-                  endAdornment: {
-                    name: "copy",
+            <div class="details-col">
+              <div class="invite-code" data-invite-code="${localCode}">
+                <dimui-text-field
+                  .props="${{
+                    id: "invite-code",
+                    label: "Connection string",
+                    value: minting ? "" : localCode,
+                    placeholder: minting ? "Minting invite…" : "—",
+                    readOnly: true,
+                    endAdornment: {
+                      name: "copy",
+                      label: copied ? "Copied" : "Copy code",
+                      disabled: !localCode || minting,
+                      onClick: copy,
+                    },
+                  }}"
+                />
+              </div>
+              ${minting ? tpl`<div class="busy">Gathering ICE candidates…</div>` : null}
+              <div class="row">
+                <dimui-button
+                  .props="${{
                     label: copied ? "Copied" : "Copy code",
                     disabled: !localCode || minting,
                     onClick: copy,
-                  },
-                }}"
-              />
-            </div>
-            ${minting ? tpl`<div class="busy">Gathering ICE candidates…</div>` : null}
-            <div class="row">
-              <dimui-button
-                .props="${{
-                  label: copied ? "Copied" : "Copy code",
-                  disabled: !localCode || minting,
-                  onClick: copy,
-                }}"
-              />
-              <dimui-button
-                .props="${{
-                  label: "Scan their code",
-                  variant: "outlined",
-                  onClick: onScan,
-                }}"
-              />
-              ${
-                onRemint
-                  ? tpl`<dimui-button
-                      .props="${{
-                        label: "New QR code",
-                        variant: "outlined",
-                        disabled: minting,
-                        onClick: onRemint,
-                      }}"
-                    />`
-                  : null
-              }
-              <dimui-button
-                .props="${{
-                  label: "Save QR Code",
-                  variant: "outlined",
-                  disabled: !qrReady,
-                  onClick: saveQr,
-                }}"
-              />
-              ${
-                canShare
-                  ? tpl`<dimui-button
-                      .props="${{
-                        label: "Share QR Code",
-                        variant: "outlined",
-                        disabled: !qrReady,
-                        onClick: shareQr,
-                      }}"
-                    />`
-                  : null
-              }
-              <input
-                class="file-input"
-                type="file"
-                accept="image/*"
-                tabindex="-1"
-                ref=${fileRef}
-                @change=${onFileChange}
-              />
-              <dimui-button
-                .props="${{
-                  label: "Upload QR Code",
-                  variant: "outlined",
-                  onClick: pickUpload,
-                }}"
-              />
-            </div>
-            ${hint ? tpl`<p class="hint" role="status">${hint}</p>` : null}
-            <dimui-button
-              .props="${{
-                label: showMore ? "Hide paste" : "Paste peer code",
-                variant: "text",
-                size: "sm",
-                onClick: () => setShowMore(!showMore),
-              }}"
-            />
-            ${
-              showMore
-                ? tpl`
-                    <div class="paste-row" ref=${pasteRowRef}>
-                      <dimui-text-field
+                  }}"
+                />
+                <dimui-button
+                  .props="${{
+                    label: "Scan their code",
+                    variant: "outlined",
+                    onClick: onScan,
+                  }}"
+                />
+                ${
+                  onRemint
+                    ? tpl`<dimui-button
                         .props="${{
-                          id: "paste-code",
-                          label: pasteLabel,
-                          value: paste,
-                          onInput: setPaste,
+                          label: "New QR code",
+                          variant: "outlined",
+                          disabled: minting,
+                          onClick: onRemint,
                         }}"
-                      />
-                      <div class="row">
-                        <dimui-button
+                      />`
+                    : null
+                }
+                <dimui-button
+                  .props="${{
+                    label: "Save QR Code",
+                    variant: "outlined",
+                    disabled: !qrReady,
+                    onClick: saveQr,
+                  }}"
+                />
+                ${
+                  canShare
+                    ? tpl`<dimui-button
+                        .props="${{
+                          label: "Share QR Code",
+                          variant: "outlined",
+                          disabled: !qrReady,
+                          onClick: shareQr,
+                        }}"
+                      />`
+                    : null
+                }
+                <input
+                  class="file-input"
+                  type="file"
+                  accept="image/*"
+                  tabindex="-1"
+                  ref=${fileRef}
+                  @change=${onFileChange}
+                />
+                <dimui-button
+                  .props="${{
+                    label: "Upload QR Code",
+                    variant: "outlined",
+                    onClick: pickUpload,
+                  }}"
+                />
+              </div>
+              ${hint ? tpl`<p class="hint" role="status">${hint}</p>` : null}
+              <dimui-button
+                .props="${{
+                  label: showMore ? "Hide paste" : "Paste peer code",
+                  variant: "text",
+                  size: "sm",
+                  onClick: () => setShowMore(!showMore),
+                }}"
+              />
+              ${
+                showMore
+                  ? tpl`
+                      <div class="paste-row" ref=${pasteRowRef}>
+                        <dimui-text-field
                           .props="${{
-                            label: "Use pasted code",
-                            size: "sm",
-                            onClick: applyPaste,
+                            id: "paste-code",
+                            label: pasteLabel,
+                            value: paste,
+                            onInput: setPaste,
                           }}"
                         />
+                        <div class="row">
+                          <dimui-button
+                            .props="${{
+                              label: "Use pasted code",
+                              size: "sm",
+                              onClick: applyPaste,
+                            }}"
+                          />
+                        </div>
                       </div>
-                    </div>
-                  `
-                : null
-            }
+                    `
+                  : null
+              }
+            </div>
           </div>
         `;
       },

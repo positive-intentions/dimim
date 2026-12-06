@@ -47,6 +47,12 @@ BP.module(
         box-shadow: 0 16px 40px rgba(0, 0, 0, 0.2);
       }
 
+      @media (min-width: 720px) {
+        .card {
+          width: min(720px, 100%);
+        }
+      }
+
       h1 {
         margin: 0 0 0.35rem;
         font-size: 1.4rem;
