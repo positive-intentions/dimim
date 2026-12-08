@@ -42,8 +42,11 @@
       this.sdpMid = "0";
       this.sdpMLineIndex = 0;
     }
-    function MockDataChannel() {
+    function MockDataChannel(label) {
+      this.label = label || "chat";
       this.readyState = "connecting";
+      this.binaryType = "arraybuffer";
+      this.bufferedAmount = 0;
       this.onopen = null;
       this.onclose = null;
       this.onmessage = null;
@@ -61,11 +64,14 @@
       this.onicegatheringstatechange = null;
       this.ondatachannel = null;
       this.ontrack = null;
-      this._dc = new MockDataChannel();
+      this._channels = {};
       this._senders = [];
     }
-    MockRTCPeerConnection.prototype.createDataChannel = function () {
-      return this._dc;
+    MockRTCPeerConnection.prototype.createDataChannel = function (label) {
+      var name = label || "chat";
+      var ch = new MockDataChannel(name);
+      this._channels[name] = ch;
+      return ch;
     };
     MockRTCPeerConnection.prototype.getSenders = function () {
       return this._senders;

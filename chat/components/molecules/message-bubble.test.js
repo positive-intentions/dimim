@@ -5,6 +5,7 @@
   var shadowText = DimTest.shadowText;
 
   test("message-bubble text and file", async function () {
+    await BP.require("dimui/components/atoms/file-transfer-progress");
     await BP.require("chat/components/molecules/message-bubble");
     var textEl = await mount("dimui-message-bubble", {
       message: {
@@ -33,14 +34,20 @@
           size: 10,
           phase: "sending",
           progress: 40,
+          bytesDone: 4,
         },
       },
       onCancelFile: function () {
         cancelled = true;
       },
     });
-    expect(shadowText(fileEl)).toContain("a.bin");
-    var btn = fileEl.shadowRoot.querySelector("dimui-button");
+    var progress = fileEl.shadowRoot.querySelector(
+      "dimui-file-transfer-progress",
+    );
+    expect(Boolean(progress)).toBe(true);
+    expect(shadowText(progress)).toContain("a.bin");
+    expect(shadowText(progress)).toContain("40%");
+    var btn = progress.shadowRoot.querySelector("dimui-button");
     btn.shadowRoot.querySelector("button").click();
     expect(cancelled).toBe(true);
 

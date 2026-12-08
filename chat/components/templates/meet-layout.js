@@ -67,29 +67,13 @@ BP.module(
         height: 100%;
       }
 
-      .pane-host {
-        position: absolute;
-        inset: 0;
-        left: 72px;
-        z-index: 1;
+      .pane {
         display: flex;
+        flex-direction: column;
+        height: 100%;
         min-height: 0;
-        pointer-events: none;
-      }
-
-      .pane-host > * {
-        pointer-events: auto;
-      }
-
-      @media (max-width: 768px) {
-        .pane-host {
-          left: 0;
-          bottom: calc(52px + env(safe-area-inset-bottom, 0px));
-        }
-
-        .pane-host.hide-bottom {
-          bottom: 0;
-        }
+        min-width: 0;
+        width: 100%;
       }
 
       .splash {
@@ -132,7 +116,7 @@ BP.module(
         display: flex;
       }
 
-      @media (min-width: 769px) {
+      @media (min-width: 901px) {
         .split .list {
           width: 38%;
           max-width: 420px;
@@ -288,8 +272,9 @@ BP.module(
                 tabs: shellTabs,
                 onTabChange,
               }}"
-            ></dimui-app-shell>
-            <div class="pane-host${onDetail ? " hide-bottom" : ""}">${pane}</div>
+            >
+              <div slot="content" class="pane">${pane}</div>
+            </dimui-app-shell>
             ${overlays}
           </div>
         `;

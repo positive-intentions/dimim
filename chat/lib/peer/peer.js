@@ -71,11 +71,20 @@ BP.module("chat/lib/peer", [], function () {
   var DEFAULT_PEER = "default";
   var sessions = {};
   var mediaPeerId = DEFAULT_PEER;
+  var CHANNEL_CHAT = "chat";
+  var CHANNEL_FILE = "file";
+  var CHANNEL_PROGRESS = "file-progress";
+  var FILE_BUFFERED_DEFAULT = 256 * 1024;
+  var FILE_PACKET_MAX = 256 * 1024;
+  var FILE_PACKET_FALLBACK = 64 * 1024;
+
   var handlers = {
     onMessage: null,
     onOpen: null,
     onClose: null,
     onTrack: null,
+    onFile: null,
+    onProgress: null,
   };
 
   function resolvePeerId(peerId) {
@@ -103,6 +112,8 @@ BP.module("chat/lib/peer", [], function () {
     return {
       pc: null,
       dc: null,
+      fileDc: null,
+      progressDc: null,
       ice: [],
       pending: [],
       localStream: null,
@@ -111,7 +122,44 @@ BP.module("chat/lib/peer", [], function () {
       makingOffer: false,
       ignoreOffer: false,
       polite: false,
+      openNotified: false,
     };
+  }
+
+  function channelOpen(ch) {
+    return !!(ch && ch.readyState === "open");
+  }
+
+  function allChannelsOpen(s) {
+    return (
+      channelOpen(s.dc) && channelOpen(s.fileDc) && channelOpen(s.progressDc)
+    );
+  }
+
+  function maybeNotifyOpen(s, peerId) {
+    var id = resolvePeerId(peerId);
+    if (!allChannelsOpen(s) || s.openNotified) return;
+    s.openNotified = true;
+    if (handlers.onOpen) handlers.onOpen(id);
+  }
+
+  function maybeNotifyClose(s, peerId) {
+    var id = resolvePeerId(peerId);
+    if (!s.openNotified) return;
+    if (allChannelsOpen(s)) return;
+    s.openNotified = false;
+    if (handlers.onClose) handlers.onClose(id);
+  }
+
+  function maxFilePacketSize(peerId) {
+    var s = getSession(peerId);
+    var max = FILE_PACKET_FALLBACK;
+    try {
+      if (s.pc && s.pc.sctp && s.pc.sctp.maxMessageSize) {
+        max = Number(s.pc.sctp.maxMessageSize) || FILE_PACKET_FALLBACK;
+      }
+    } catch (e) {}
+    return Math.min(FILE_PACKET_MAX, Math.max(1024, max));
   }
 
   function getSession(peerId) {
@@ -273,21 +321,125 @@ BP.module("chat/lib/peer", [], function () {
       });
   }
 
-  function wireChannel(s, channel, peerId) {
+  function wireChatChannel(s, channel, peerId) {
     var id = resolvePeerId(peerId);
     s.dc = channel;
+    s.dc.binaryType = "arraybuffer";
     s.dc.onopen = function () {
-      if (handlers.onOpen) handlers.onOpen(id);
+      maybeNotifyOpen(s, id);
     };
     s.dc.onclose = function () {
-      if (handlers.onClose) handlers.onClose(id);
+      maybeNotifyClose(s, id);
     };
     s.dc.onmessage = function (ev) {
       var text = typeof ev.data === "string" ? ev.data : "";
       s.pending.push(text);
       if (handlers.onMessage) handlers.onMessage(text, id);
     };
-    if (s.dc.readyState === "open" && handlers.onOpen) handlers.onOpen(id);
+    if (channelOpen(s.dc)) maybeNotifyOpen(s, id);
+  }
+
+  function wireFileChannel(s, channel, peerId) {
+    var id = resolvePeerId(peerId);
+    s.fileDc = channel;
+    s.fileDc.binaryType = "arraybuffer";
+    s.fileMsgChain = Promise.resolve();
+    s.fileDc.onopen = function () {
+      maybeNotifyOpen(s, id);
+    };
+    s.fileDc.onclose = function () {
+      maybeNotifyClose(s, id);
+    };
+    s.fileDc.onmessage = function (ev) {
+      var data = ev.data;
+      if (data == null) return;
+      if (typeof Blob !== "undefined" && data instanceof Blob) {
+        // Serialize Blob→ArrayBuffer so message order is preserved.
+        s.fileMsgChain = s.fileMsgChain
+          .then(function () {
+            return data.arrayBuffer();
+          })
+          .then(function (buf) {
+            if (handlers.onFile) handlers.onFile(buf, id);
+          })
+          .catch(function () {});
+        return;
+      }
+      if (handlers.onFile) handlers.onFile(data, id);
+    };
+    if (channelOpen(s.fileDc)) maybeNotifyOpen(s, id);
+  }
+
+  function wireProgressChannel(s, channel, peerId) {
+    var id = resolvePeerId(peerId);
+    s.progressDc = channel;
+    s.progressDc.binaryType = "arraybuffer";
+    s.progressDc.onopen = function () {
+      maybeNotifyOpen(s, id);
+    };
+    s.progressDc.onclose = function () {
+      maybeNotifyClose(s, id);
+    };
+    s.progressDc.onmessage = function (ev) {
+      var data = ev.data;
+      var text = "";
+      if (typeof data === "string") {
+        text = data;
+      } else if (data && typeof ArrayBuffer !== "undefined" && data instanceof ArrayBuffer) {
+        try {
+          text = new TextDecoder("utf-8").decode(data);
+        } catch (e) {
+          text = "";
+        }
+      } else if (
+        data &&
+        typeof Uint8Array !== "undefined" &&
+        ArrayBuffer.isView &&
+        ArrayBuffer.isView(data)
+      ) {
+        try {
+          text = new TextDecoder("utf-8").decode(data);
+        } catch (e) {
+          text = "";
+        }
+      } else if (
+        typeof Blob !== "undefined" &&
+        data instanceof Blob
+      ) {
+        data.text().then(function (s) {
+          if (s && handlers.onProgress) handlers.onProgress(s, id);
+        }).catch(function () {});
+        return;
+      }
+      if (!text) return;
+      if (handlers.onProgress) handlers.onProgress(text, id);
+    };
+    if (channelOpen(s.progressDc)) maybeNotifyOpen(s, id);
+  }
+
+  function wireChannelByLabel(s, channel, peerId) {
+    var label = channel && channel.label ? String(channel.label) : CHANNEL_CHAT;
+    if (label === CHANNEL_FILE) {
+      wireFileChannel(s, channel, peerId);
+      return;
+    }
+    if (label === CHANNEL_PROGRESS) {
+      wireProgressChannel(s, channel, peerId);
+      return;
+    }
+    wireChatChannel(s, channel, peerId);
+  }
+
+  /** @deprecated use wireChannelByLabel */
+  function wireChannel(s, channel, peerId) {
+    wireChannelByLabel(s, channel, peerId);
+  }
+
+  function createAppChannels(s, peerId) {
+    var id = resolvePeerId(peerId);
+    wireChatChannel(s, s.pc.createDataChannel(CHANNEL_CHAT), id);
+    wireFileChannel(s, s.pc.createDataChannel(CHANNEL_FILE), id);
+    wireProgressChannel(s, s.pc.createDataChannel(CHANNEL_PROGRESS), id);
   }
 
   function wirePcMedia(s, connection, peerId) {
@@ -304,6 +456,13 @@ BP.module("chat/lib/peer", [], function () {
     };
   }
 
+  function closeChannel(ch) {
+    if (!ch) return;
+    try {
+      ch.close();
+    } catch (e) {}
+  }
+
   function resetSession(s) {
     stopStream(s.localStream);
     stopStream(s.shareStream);
@@ -313,11 +472,10 @@ BP.module("chat/lib/peer", [], function () {
     s.makingOffer = false;
     s.ignoreOffer = false;
     s.polite = false;
-    if (s.dc) {
-      try {
-        s.dc.close();
-      } catch (e) {}
-    }
+    s.openNotified = false;
+    closeChannel(s.dc);
+    closeChannel(s.fileDc);
+    closeChannel(s.progressDc);
     if (s.pc) {
       try {
         s.pc.close();
@@ -325,6 +483,8 @@ BP.module("chat/lib/peer", [], function () {
     }
     s.pc = null;
     s.dc = null;
+    s.fileDc = null;
+    s.progressDc = null;
     s.ice = [];
     s.pending.length = 0;
   }
@@ -360,7 +520,9 @@ BP.module("chat/lib/peer", [], function () {
     delete sessions[fromId];
     if (mediaPeerId === fromId) mediaPeerId = toId;
     var s = sessions[toId];
-    if (s && s.dc) wireChannel(s, s.dc, toId);
+    if (s && s.dc) wireChatChannel(s, s.dc, toId);
+    if (s && s.fileDc) wireFileChannel(s, s.fileDc, toId);
+    if (s && s.progressDc) wireProgressChannel(s, s.progressDc, toId);
     if (s && s.pc) wirePcMedia(s, s.pc, toId);
     return toId;
   }
@@ -376,10 +538,13 @@ BP.module("chat/lib/peer", [], function () {
     if (next.onOpen) handlers.onOpen = next.onOpen;
     if (next.onClose) handlers.onClose = next.onClose;
     if (next.onTrack) handlers.onTrack = next.onTrack;
+    if (next.onFile) handlers.onFile = next.onFile;
+    if (next.onProgress) handlers.onProgress = next.onProgress;
     Object.keys(sessions).forEach(function (id) {
       var s = sessions[id];
-      if (s && s.dc && s.dc.readyState === "open" && handlers.onOpen) {
-        handlers.onOpen(id);
+      if (s) {
+        s.openNotified = false;
+        maybeNotifyOpen(s, id);
       }
     });
   }
@@ -394,7 +559,7 @@ BP.module("chat/lib/peer", [], function () {
     s.pc = new RTCPeerConnection(iceConfig);
     attachIceListener(s, s.pc);
     wirePcMedia(s, s.pc, id);
-    wireChannel(s, s.pc.createDataChannel("chat"), id);
+    createAppChannels(s, id);
     return s.pc
       .createOffer()
       .then(function (offer) {
@@ -423,7 +588,7 @@ BP.module("chat/lib/peer", [], function () {
     attachIceListener(s, s.pc);
     wirePcMedia(s, s.pc, id);
     s.pc.ondatachannel = function (ev) {
-      wireChannel(s, ev.channel, id);
+      wireChannelByLabel(s, ev.channel, id);
     };
     return applyRemote(s, bundle)
       .then(function () {
@@ -453,15 +618,63 @@ BP.module("chat/lib/peer", [], function () {
 
   function send(text, peerId) {
     var s = getSession(peerId);
-    if (!s.dc || s.dc.readyState !== "open") {
+    if (!channelOpen(s.dc)) {
       throw new Error("data channel is not open");
     }
     s.dc.send(String(text));
   }
 
+  function sendFile(buffer, peerId) {
+    var s = getSession(peerId);
+    if (!channelOpen(s.fileDc)) {
+      throw new Error("file data channel is not open");
+    }
+    s.fileDc.send(buffer);
+  }
+
+  function sendProgress(text, peerId) {
+    var s = getSession(peerId);
+    if (!channelOpen(s.progressDc)) {
+      throw new Error("file-progress data channel is not open");
+    }
+    s.progressDc.send(String(text));
+  }
+
+  function fileBufferedAmount(peerId) {
+    var s = getSession(peerId);
+    return s.fileDc ? Number(s.fileDc.bufferedAmount) || 0 : 0;
+  }
+
+  function waitFileBufferedAmountLow(peerId, threshold, timeoutMs) {
+    var s = getSession(peerId);
+    if (!s.fileDc) {
+      return Promise.reject(new Error("no file data channel"));
+    }
+    var limit = Math.max(0, Number(threshold) || FILE_BUFFERED_DEFAULT);
+    if (s.fileDc.bufferedAmount <= limit) {
+      return Promise.resolve(s.fileDc.bufferedAmount);
+    }
+    return new Promise(function (resolve) {
+      var wait = Math.max(0, Number(timeoutMs) || 8000);
+      var t = setTimeout(function () {
+        s.fileDc.removeEventListener("bufferedamountlow", onLow);
+        resolve(s.fileDc.bufferedAmount);
+      }, wait);
+      var onLow = function () {
+        if (s.fileDc.bufferedAmount <= limit) {
+          clearTimeout(t);
+          s.fileDc.removeEventListener("bufferedamountlow", onLow);
+          resolve(s.fileDc.bufferedAmount);
+        }
+      };
+      s.fileDc.bufferedAmountLowThreshold = limit;
+      s.fileDc.addEventListener("bufferedamountlow", onLow);
+    });
+  }
+
   function isOpen(peerId) {
     var s = sessions[resolvePeerId(peerId)];
-    return !!(s && s.dc && s.dc.readyState === "open");
+    return !!(s && allChannelsOpen(s));
   }
 
   function status(peerId) {
@@ -476,6 +689,8 @@ BP.module("chat/lib/peer", [], function () {
         hasSession: false,
         open: false,
         dataChannel: "none",
+        fileChannel: "none",
+        progressChannel: "none",
         iceGathering: "none",
       };
     }
@@ -485,13 +700,17 @@ BP.module("chat/lib/peer", [], function () {
         hasSession: false,
         open: false,
         dataChannel: "none",
+        fileChannel: "none",
+        progressChannel: "none",
         iceGathering: "none",
       };
     }
     return {
       hasSession: true,
-      open: !!(s.dc && s.dc.readyState === "open"),
+      open: allChannelsOpen(s),
       dataChannel: s.dc ? s.dc.readyState : "none",
+      fileChannel: s.fileDc ? s.fileDc.readyState : "none",
+      progressChannel: s.progressDc ? s.progressDc.readyState : "none",
       iceGathering: s.pc.iceGatheringState,
       polite: s.polite,
     };
@@ -690,6 +909,9 @@ BP.module("chat/lib/peer", [], function () {
 
   return {
     DEFAULT_PEER: DEFAULT_PEER,
+    CHANNEL_CHAT: CHANNEL_CHAT,
+    CHANNEL_FILE: CHANNEL_FILE,
+    CHANNEL_PROGRESS: CHANNEL_PROGRESS,
     ICE_PRESETS: ICE_PRESETS,
     setIcePreset: setIcePreset,
     setIceWaitMs: setIceWaitMs,
@@ -700,6 +922,11 @@ BP.module("chat/lib/peer", [], function () {
     acceptInvite: acceptInvite,
     acceptReply: acceptReply,
     send: send,
+    sendFile: sendFile,
+    sendProgress: sendProgress,
+    fileBufferedAmount: fileBufferedAmount,
+    waitFileBufferedAmountLow: waitFileBufferedAmountLow,
+    maxFilePacketSize: maxFilePacketSize,
     isOpen: isOpen,
     status: status,
     setHandlers: setHandlers,

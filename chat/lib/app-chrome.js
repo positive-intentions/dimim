@@ -10,7 +10,8 @@ BP.module("chat/lib/app-chrome", [], function () {
         :host {
           display: flex;
           flex-direction: column;
-          height: 100vh;
+          height: 100%;
+          min-height: 0;
           overflow: hidden;
           font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
           background: var(--dimui-doc-bg, #0f172a);

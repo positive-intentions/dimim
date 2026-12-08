@@ -14,7 +14,6 @@ BP.module(
      *   setPeerTyping: Function,
      *   handleCallFrame: Function,
      *   handleCallSdpFrame: Function,
-     *   handleInboundFileFrame: Function,
      *   onHello?: Function,
      *   peerId?: string
      * }} deps
@@ -81,8 +80,10 @@ BP.module(
           return;
         }
 
+        // File transfer uses dedicated "file" / "file-progress" data channels.
+        // Ignore legacy JSON file frames on the chat channel.
         if (frame.type === "file") {
-          deps.handleInboundFileFrame(frame, id);
+          return;
         }
       };
     }

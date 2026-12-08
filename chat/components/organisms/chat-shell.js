@@ -51,6 +51,7 @@ BP.module(
       normalizeMessages,
       createTextMessage,
       formatTime,
+      updateAttachmentPhase,
     } = messagesLib;
     const { MeetLayout } = layout;
     const { createFrameHandler } = frameHandlerLib;
@@ -148,7 +149,11 @@ BP.module(
         const hostRef = ref();
         const dirRef = ref(directory.emptyDirectory());
         const profileRef = ref(null);
-        const incomingFilesRef = ref({});
+        const [transferProgress, setTransferProgressMap] = state({});
+        const blobUrlsRef = ref({});
+        const filesRef = ref(null);
+        const filesDepsRef = ref({});
+        const transferProgressRef = ref({});
         const helloSentRef = ref({});
         const unpairingRef = ref(false);
         const applyingUrlRef = ref(false);
@@ -384,21 +389,194 @@ BP.module(
           setSharing,
         });
 
-        const files = createFileTransfer({
+        const setTransferProgress = (id, patch) => {
+          setTransferProgressMap(function (map) {
+            const next = Object.assign({}, map);
+            if (!patch) {
+              delete next[id];
+              transferProgressRef.current = next;
+              return next;
+            }
+            next[id] = Object.assign({}, next[id] || {}, patch, { id: id });
+            transferProgressRef.current = next;
+            return next;
+          });
+        };
+
+        const clearTransferProgress = (id) => {
+          setTransferProgressMap(function (map) {
+            if (!map || !map[id]) return map || {};
+            const next = Object.assign({}, map);
+            delete next[id];
+            transferProgressRef.current = next;
+            return next;
+          });
+        };
+
+        // Keep one transfer controller for the shell lifetime so peer handlers
+        // and UI actions share the same outgoing/incoming state.
+        filesDepsRef.current = {
           canCompose: function () {
             const id = activeIdRef.current;
-            return id ? directory.isConnected(getDir(), id) : false;
+            if (!id) return false;
+            if (!directory.isConnected(getDir(), id)) return false;
+            return peer.isOpen(id);
           },
-          getConnection: getConnectionForPairing,
+          resolvePeerId: function () {
+            return activeIdRef.current || getPairingPeerId();
+          },
           patchMessages: function (updater) {
             const id = activeIdRef.current || getPairingPeerId();
             patchThread(id, updater);
           },
-          safeSend: function (payload) {
-            safeSend(payload, activeIdRef.current || getPairingPeerId());
+          patchMessagesForPeer: function (updater, peerId) {
+            const id = peerId || activeIdRef.current || getPairingPeerId();
+            const before = getDir();
+            let next = directory.patchThread(before, id, updater);
+            if (activeIdRef.current !== id) {
+              next = directory.bumpUnread(next, id);
+            }
+            persistDirectory(next);
           },
-          incomingFilesRef,
-        });
+          setTransferProgress: setTransferProgress,
+          clearTransferProgress: clearTransferProgress,
+          getTransferProgress: function (id) {
+            return (transferProgressRef.current && transferProgressRef.current[id]) || null;
+          },
+          getBlobUrl: function (id) {
+            return blobUrlsRef.current[id] || null;
+          },
+          getMessageAttachmentUrl: function (id) {
+            const peerId = activeIdRef.current || getPairingPeerId();
+            const list =
+              (peerId && getDir().threads && getDir().threads[peerId]) || [];
+            for (let i = 0; i < list.length; i++) {
+              const m = list[i];
+              if (
+                m &&
+                m.id === id &&
+                m.attachment &&
+                m.attachment.url
+              ) {
+                return m.attachment.url;
+              }
+            }
+            return null;
+          },
+          getMessageAttachmentName: function (id) {
+            const peerId = activeIdRef.current || getPairingPeerId();
+            const list =
+              (peerId && getDir().threads && getDir().threads[peerId]) || [];
+            for (let i = 0; i < list.length; i++) {
+              const m = list[i];
+              if (m && m.id === id) {
+                return (
+                  (m.attachment && m.attachment.name) ||
+                  m.body ||
+                  null
+                );
+              }
+            }
+            return null;
+          },
+          setBlobUrl: function (id, url) {
+            const prev = blobUrlsRef.current[id];
+            if (prev && prev !== url) {
+              try {
+                URL.revokeObjectURL(prev);
+              } catch (e) {}
+            }
+            blobUrlsRef.current = Object.assign({}, blobUrlsRef.current, {
+              [id]: url,
+            });
+          },
+          revokeBlobUrl: function (id) {
+            const prev = blobUrlsRef.current[id];
+            if (prev) {
+              try {
+                URL.revokeObjectURL(prev);
+              } catch (e) {}
+              const next = Object.assign({}, blobUrlsRef.current);
+              delete next[id];
+              blobUrlsRef.current = next;
+            }
+            clearTransferProgress(id);
+          },
+          sendProgress: function (payload, peerId) {
+            const id = peerId != null ? peerId : getPairingPeerId();
+            try {
+              if (peer.isOpen(id)) peer.sendProgress(payload, id);
+            } catch (e) {}
+          },
+          sendFile: function (buffer, peerId) {
+            const id = peerId != null ? peerId : getPairingPeerId();
+            if (!peer.isOpen(id)) {
+              throw new Error("file data channel is not open");
+            }
+            peer.sendFile(buffer, id);
+          },
+          waitBufferedLow: function (peerId, threshold) {
+            return peer.waitFileBufferedAmountLow(peerId, threshold);
+          },
+          maxPacketSize: function (peerId) {
+            return peer.maxFilePacketSize(peerId);
+          },
+        };
+
+        if (!filesRef.current) {
+          filesRef.current = createFileTransfer({
+            canCompose: function () {
+              return filesDepsRef.current.canCompose();
+            },
+            resolvePeerId: function () {
+              return filesDepsRef.current.resolvePeerId();
+            },
+            patchMessages: function (updater) {
+              return filesDepsRef.current.patchMessages(updater);
+            },
+            patchMessagesForPeer: function (updater, peerId) {
+              return filesDepsRef.current.patchMessagesForPeer(updater, peerId);
+            },
+            setTransferProgress: function (id, patch) {
+              return filesDepsRef.current.setTransferProgress(id, patch);
+            },
+            clearTransferProgress: function (id) {
+              return filesDepsRef.current.clearTransferProgress(id);
+            },
+            getTransferProgress: function (id) {
+              return filesDepsRef.current.getTransferProgress(id);
+            },
+            getBlobUrl: function (id) {
+              return filesDepsRef.current.getBlobUrl(id);
+            },
+            getMessageAttachmentUrl: function (id) {
+              return filesDepsRef.current.getMessageAttachmentUrl(id);
+            },
+            getMessageAttachmentName: function (id) {
+              return filesDepsRef.current.getMessageAttachmentName(id);
+            },
+            setBlobUrl: function (id, url) {
+              return filesDepsRef.current.setBlobUrl(id, url);
+            },
+            revokeBlobUrl: function (id) {
+              return filesDepsRef.current.revokeBlobUrl(id);
+            },
+            sendProgress: function (payload, peerId) {
+              return filesDepsRef.current.sendProgress(payload, peerId);
+            },
+            sendFile: function (buffer, peerId) {
+              return filesDepsRef.current.sendFile(buffer, peerId);
+            },
+            waitBufferedLow: function (peerId, threshold) {
+              return filesDepsRef.current.waitBufferedLow(peerId, threshold);
+            },
+            maxPacketSize: function (peerId) {
+              return filesDepsRef.current.maxPacketSize(peerId);
+            },
+          });
+        }
+        const files = filesRef.current;
+        transferProgressRef.current = transferProgress || {};
 
         const pairingApi = createPairingActions({
           peer,
@@ -487,15 +665,14 @@ BP.module(
             }
             calls.handleCallSdpFrame(frame);
           },
-          handleInboundFileFrame: function (frame, peerId) {
-            files.handleInboundFileFrame(frame);
-            void peerId;
-          },
           onHello,
         });
 
         const handlePeerClosed = (peerId) => {
           const id = peerId || getPairingPeerId();
+          if (filesRef.current && typeof filesRef.current.failPeer === "function") {
+            filesRef.current.failPeer(id);
+          }
           if (helloSentRef.current && typeof helloSentRef.current === "object") {
             helloSentRef.current[id] = false;
           }
@@ -515,6 +692,16 @@ BP.module(
         effect(() => {
           peer.setHandlers({
             onMessage: handleFrame,
+            onProgress: function (raw, peerId) {
+              const api = filesRef.current;
+              if (!api) return;
+              const frame = frames.decode(raw);
+              if (frame) api.handleProgressFrame(frame, peerId);
+            },
+            onFile: function (buffer, peerId) {
+              const api = filesRef.current;
+              if (api) api.handleFilePacket(buffer, peerId);
+            },
             onOpen: function (peerId) {
               pairingApi.sendHello(peerId);
               flushOutbox(peerId);
@@ -527,6 +714,18 @@ BP.module(
           return () => {
             peer.reset();
             helloSentRef.current = {};
+            if (filesRef.current && typeof filesRef.current.dispose === "function") {
+              filesRef.current.dispose();
+            }
+            filesRef.current = null;
+            Object.keys(blobUrlsRef.current || {}).forEach(function (id) {
+              try {
+                URL.revokeObjectURL(blobUrlsRef.current[id]);
+              } catch (e) {}
+            });
+            blobUrlsRef.current = {};
+            transferProgressRef.current = {};
+            setTransferProgressMap({});
           };
         }, []);
 
@@ -758,9 +957,73 @@ BP.module(
         const activeConnected = activeId
           ? directory.isConnected(currentDir, activeId)
           : false;
-        const threadMessages = activeId
+        const threadMessages = (activeId
           ? normalizeMessages(currentDir.threads[activeId] || [])
-          : [];
+          : []
+        ).map(function (msg) {
+          if (!msg || msg.kind !== "file") return msg;
+          const live = transferProgress && transferProgress[msg.id];
+          const blobUrl = blobUrlsRef.current[msg.id];
+          const storedPhase = msg.attachment && msg.attachment.phase;
+          const terminal =
+            storedPhase === "complete" ||
+            storedPhase === "failed" ||
+            storedPhase === "cancelled";
+          const storedUrl =
+            (msg.attachment && msg.attachment.url) || blobUrl || null;
+          if (!live && !storedUrl) {
+            if (
+              storedPhase === "encrypting" ||
+              storedPhase === "sending" ||
+              storedPhase === "receiving"
+            ) {
+              return updateAttachmentPhase(msg, "cancelled", 0);
+            }
+            return msg;
+          }
+          const next = Object.assign({}, msg, {
+            attachment: Object.assign({}, msg.attachment || {}),
+          });
+          // Terminal vault phases win over a stale live overlay (e.g. receiving
+          // ticks that land after finalize) so Download stays visible.
+          if (live && !terminal) {
+            if (live.phase) next.attachment.phase = live.phase;
+            if (live.progress != null) next.attachment.progress = live.progress;
+            if (live.bytesDone != null) {
+              next.attachment.bytesDone = live.bytesDone;
+            }
+            if (live.bytesTotal != null) {
+              next.attachment.size = live.bytesTotal;
+            }
+            if (live.speedBps != null) {
+              next.attachment.speedBps = live.speedBps;
+            }
+            if (live.etaSecs != null) {
+              next.attachment.etaSecs = live.etaSecs;
+            }
+          } else if (live && terminal && live.phase === storedPhase) {
+            if (live.progress != null) next.attachment.progress = live.progress;
+            if (live.bytesDone != null) {
+              next.attachment.bytesDone = live.bytesDone;
+            }
+            if (live.speedBps != null) {
+              next.attachment.speedBps = live.speedBps;
+            }
+            if (live.etaSecs != null) {
+              next.attachment.etaSecs = live.etaSecs;
+            }
+          }
+          if (live && live.url) next.attachment.url = live.url;
+          if (blobUrl) next.attachment.url = blobUrl;
+          else if (storedUrl && !next.attachment.url) {
+            next.attachment.url = storedUrl;
+          }
+          if (terminal && storedPhase === "complete" && next.attachment.url) {
+            next.attachment.phase = "complete";
+            next.attachment.progress = 100;
+          }
+          return next;
+        });
         const pairingConnection = getConnectionForPairing();
         const selectedCall = activeId
           ? callItems.find(function (c) {
@@ -890,6 +1153,7 @@ BP.module(
                       if (activeId) writeUrl(SCREENS.contact, activeId);
                     },
                     onCancelFile: files.handleCancelFile,
+                    onDownloadFile: files.handleDownloadFile,
                     onAcceptIncoming: calls.acceptIncoming,
                     onDeclineIncoming: calls.declineIncoming,
                     menuItems: [

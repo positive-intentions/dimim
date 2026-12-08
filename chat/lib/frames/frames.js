@@ -76,6 +76,7 @@ BP.module("chat/lib/frames", ["chat/lib/messages"], function (messages) {
     });
   }
 
+  /** Progress-channel control frames (type: "file"). */
   function fileOffer(meta) {
     return encode({
       type: "file",
@@ -87,14 +88,21 @@ BP.module("chat/lib/frames", ["chat/lib/messages"], function (messages) {
     });
   }
 
-  function fileChunk(id, index, total, data) {
+  function fileWindow(id, endOffset) {
     return encode({
       type: "file",
-      action: "chunk",
+      action: "window",
       id: String(id),
-      index: Number(index) || 0,
-      total: Number(total) || 1,
-      data: String(data || ""),
+      endOffset: Number(endOffset) || 0,
+    });
+  }
+
+  function fileAck(id, bytesReceived) {
+    return encode({
+      type: "file",
+      action: "ack",
+      id: String(id),
+      bytesReceived: Number(bytesReceived) || 0,
     });
   }
 
@@ -106,15 +114,49 @@ BP.module("chat/lib/frames", ["chat/lib/messages"], function (messages) {
     return encode({ type: "file", action: "cancel", id: String(id) });
   }
 
-  var FILE_CHUNK = 12 * 1024;
-  var FILE_MAX = 12 * 1024 * 1024;
-
-  function fileChunkSize() {
-    return FILE_CHUNK;
+  function fileError(id, message) {
+    return encode({
+      type: "file",
+      action: "error",
+      id: String(id),
+      message: String(message || "transfer failed"),
+    });
   }
+
+  var FILE_MAX = 5 * 1024 * 1024 * 1024;
+  var WINDOW_MIN = 16 * 1024;
+  var WINDOW_START = 256 * 1024;
+  var WINDOW_MAX = 8 * 1024 * 1024;
+  var RTT_TARGET_MS = 1000;
+  var RTT_GROW_MS = 800;
+  var RTT_SHRINK_MS = 1200;
 
   function fileMaxBytes() {
     return FILE_MAX;
+  }
+
+  function fileWindowMin() {
+    return WINDOW_MIN;
+  }
+
+  function fileWindowStart() {
+    return WINDOW_START;
+  }
+
+  function fileWindowMax() {
+    return WINDOW_MAX;
+  }
+
+  function fileRttTargetMs() {
+    return RTT_TARGET_MS;
+  }
+
+  function fileRttGrowMs() {
+    return RTT_GROW_MS;
+  }
+
+  function fileRttShrinkMs() {
+    return RTT_SHRINK_MS;
   }
 
   return {
@@ -130,10 +172,17 @@ BP.module("chat/lib/frames", ["chat/lib/messages"], function (messages) {
     callHangup: callHangup,
     callSdp: callSdp,
     fileOffer: fileOffer,
-    fileChunk: fileChunk,
+    fileWindow: fileWindow,
+    fileAck: fileAck,
     fileComplete: fileComplete,
     fileCancel: fileCancel,
-    fileChunkSize: fileChunkSize,
+    fileError: fileError,
     fileMaxBytes: fileMaxBytes,
+    fileWindowMin: fileWindowMin,
+    fileWindowStart: fileWindowStart,
+    fileWindowMax: fileWindowMax,
+    fileRttTargetMs: fileRttTargetMs,
+    fileRttGrowMs: fileRttGrowMs,
+    fileRttShrinkMs: fileRttShrinkMs,
   };
 });

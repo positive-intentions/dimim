@@ -8,12 +8,17 @@
     this.sdpMLineIndex = 0;
   }
 
-  function MockDataChannel() {
+  function MockDataChannel(label) {
+    this.label = label || "chat";
     this.readyState = "connecting";
+    this.binaryType = "arraybuffer";
+    this.bufferedAmount = 0;
+    this.bufferedAmountLowThreshold = 0;
     this.onopen = null;
     this.onclose = null;
     this.onmessage = null;
     this._sent = [];
+    this._listeners = {};
   }
   MockDataChannel.prototype.send = function (t) {
     this._sent.push(t);
@@ -21,6 +26,16 @@
   MockDataChannel.prototype.close = function () {
     this.readyState = "closed";
     if (this.onclose) this.onclose();
+  };
+  MockDataChannel.prototype.addEventListener = function (type, fn) {
+    if (!this._listeners[type]) this._listeners[type] = [];
+    this._listeners[type].push(fn);
+  };
+  MockDataChannel.prototype.removeEventListener = function (type, fn) {
+    var list = this._listeners[type] || [];
+    this._listeners[type] = list.filter(function (f) {
+      return f !== fn;
+    });
   };
 
   function MockTrack(kind) {
@@ -74,7 +89,7 @@
     this.onicegatheringstatechange = null;
     this.ondatachannel = null;
     this.ontrack = null;
-    this._dc = new MockDataChannel();
+    this._channels = {};
     this._senders = [];
   }
   MockRTCPeerConnection.prototype.addTrack = function (track) {
@@ -85,9 +100,21 @@
   MockRTCPeerConnection.prototype.getSenders = function () {
     return this._senders;
   };
-  MockRTCPeerConnection.prototype.createDataChannel = function () {
-    return this._dc;
+  MockRTCPeerConnection.prototype.createDataChannel = function (label) {
+    var name = label || "chat";
+    var ch = new MockDataChannel(name);
+    this._channels[name] = ch;
+    return ch;
   };
+
+  function openAllChannels(pc) {
+    if (!pc || !pc._channels) return;
+    Object.keys(pc._channels).forEach(function (name) {
+      var ch = pc._channels[name];
+      ch.readyState = "open";
+      if (ch.onopen) ch.onopen();
+    });
+  }
   MockRTCPeerConnection.prototype.createOffer = function () {
     return Promise.resolve({
       type: "offer",
@@ -287,14 +314,23 @@
 
     await peer.createInvite();
     opened = false;
-    lastPc._dc.readyState = "open";
-    if (lastPc._dc.onopen) lastPc._dc.onopen();
+    openAllChannels(lastPc);
     expect(opened).toBe(true);
     expect(peer.isOpen()).toBe(true);
     peer.send("hello-dc");
-    expect(lastPc._dc._sent.indexOf("hello-dc") >= 0).toBe(true);
-    if (lastPc._dc.onmessage) lastPc._dc.onmessage({ data: "peer-hi" });
+    expect(lastPc._channels.chat._sent.indexOf("hello-dc") >= 0).toBe(true);
+    if (lastPc._channels.chat.onmessage) {
+      lastPc._channels.chat.onmessage({ data: "peer-hi" });
+    }
     expect(got).toBe("peer-hi");
+
+    peer.sendFile(new Uint8Array([1, 2]).buffer);
+    expect(lastPc._channels.file._sent.length).toBe(1);
+    peer.sendProgress('{"type":"file","action":"ack"}');
+    expect(lastPc._channels["file-progress"]._sent.length).toBe(1);
+    expect(peer.maxFilePacketSize()).toBeGreaterThan(0);
+    expect(peer.fileBufferedAmount()).toBe(0);
+    await peer.waitFileBufferedAmountLow(undefined, 0);
 
     await peer.startMicCam({ audio: true, video: true });
     expect(Boolean(peer.getLocalStream())).toBe(true);
@@ -338,7 +374,9 @@
     expect(Boolean(peer.getRemoteStream())).toBe(true);
 
     await peer.stopMedia();
-    lastPc._dc.close();
+    openAllChannels(lastPc);
+    closed = false;
+    lastPc._channels.chat.close();
     expect(closed).toBe(true);
 
     peer.reset();
@@ -504,8 +542,8 @@
       remote.addTrack(new MockTrack("audio"));
       expect(remote.getTracks().length).toBeGreaterThan(0);
 
-      // setHandlers while dc already open
-      lastPc._dc.readyState = "open";
+      // setHandlers while all channels already open
+      openAllChannels(lastPc);
       var opened2 = false;
       peer.setHandlers({
         onOpen: function () {

@@ -44,12 +44,13 @@
       }),
     );
     expect(offer.action).toBe("offer");
-    expect(frames.decode(frames.fileChunk("f1", 0, 1, "YQ==")).data).toBe(
-      "YQ==",
-    );
+    expect(frames.decode(frames.fileWindow("f1", 1024)).endOffset).toBe(1024);
+    expect(frames.decode(frames.fileAck("f1", 512)).bytesReceived).toBe(512);
     expect(frames.decode(frames.fileComplete("f1")).action).toBe("complete");
     expect(frames.decode(frames.fileCancel("f1")).action).toBe("cancel");
-    expect(frames.fileChunkSize()).toBeGreaterThan(0);
-    expect(frames.fileMaxBytes()).toBeGreaterThan(frames.fileChunkSize());
+    expect(frames.decode(frames.fileError("f1", "boom")).message).toBe("boom");
+    expect(frames.fileMaxBytes()).toBe(5 * 1024 * 1024 * 1024);
+    expect(frames.fileWindowStart()).toBeGreaterThan(0);
+    expect(frames.fileWindowMax()).toBeGreaterThan(frames.fileWindowMin());
   });
 })();

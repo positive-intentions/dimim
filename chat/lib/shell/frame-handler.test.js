@@ -2,7 +2,7 @@
   var test = DimTest.test;
   var expect = DimTest.expect;
 
-  test("frame-handler routes hello chat typing receipt call file", async function () {
+  test("frame-handler routes hello chat typing receipt call ignores file", async function () {
     var mod = await BP.require("chat/lib/shell/frame-handler");
     var frames = await BP.require("chat/lib/frames");
     var mock = await BP.require("chat/lib/mockData");
@@ -14,7 +14,6 @@
     var typing = false;
     var callFrames = [];
     var sdpFrames = [];
-    var fileFrames = [];
 
     var handleFrame = mod.createFrameHandler({
       getConnection: function () {
@@ -37,9 +36,6 @@
       },
       handleCallSdpFrame: function (f) {
         sdpFrames.push(f);
-      },
-      handleInboundFileFrame: function (f) {
-        fileFrames.push(f);
       },
     });
 
@@ -102,7 +98,6 @@
         size: 1,
       }),
     );
-    expect(fileFrames.length).toBe(1);
-    expect(fileFrames[0].action).toBe("offer");
+    expect(messages.length).toBe(1);
   });
 })();

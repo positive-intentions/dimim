@@ -66,12 +66,17 @@
     this.sdpMid = "0";
     this.sdpMLineIndex = 0;
   }
-  function MockDataChannel() {
+  function MockDataChannel(label) {
+    this.label = label || "chat";
     this.readyState = "connecting";
+    this.binaryType = "arraybuffer";
+    this.bufferedAmount = 0;
+    this.bufferedAmountLowThreshold = 0;
     this.onopen = null;
     this.onclose = null;
     this.onmessage = null;
     this._sent = [];
+    this._listeners = {};
   }
   MockDataChannel.prototype.send = function (t) {
     this._sent.push(t);
@@ -79,6 +84,16 @@
   MockDataChannel.prototype.close = function () {
     this.readyState = "closed";
     if (this.onclose) this.onclose();
+  };
+  MockDataChannel.prototype.addEventListener = function (type, fn) {
+    if (!this._listeners[type]) this._listeners[type] = [];
+    this._listeners[type].push(fn);
+  };
+  MockDataChannel.prototype.removeEventListener = function (type, fn) {
+    var list = this._listeners[type] || [];
+    this._listeners[type] = list.filter(function (f) {
+      return f !== fn;
+    });
   };
   function MockTrack(kind) {
     this.kind = kind;
@@ -127,10 +142,15 @@
     this.onicegatheringstatechange = null;
     this.ondatachannel = null;
     this.ontrack = null;
-    this._dc = new MockDataChannel();
+    this._channels = {};
     this._senders = [];
     this._config = config;
   }
+  Object.defineProperty(MockRTCPeerConnection.prototype, "_dc", {
+    get: function () {
+      return this._channels.chat || null;
+    },
+  });
   MockRTCPeerConnection.prototype.addTrack = function (track) {
     var s = new MockSender(track);
     this._senders.push(s);
@@ -139,8 +159,11 @@
   MockRTCPeerConnection.prototype.getSenders = function () {
     return this._senders;
   };
-  MockRTCPeerConnection.prototype.createDataChannel = function () {
-    return this._dc;
+  MockRTCPeerConnection.prototype.createDataChannel = function (label) {
+    var name = label || "chat";
+    var ch = new MockDataChannel(name);
+    this._channels[name] = ch;
+    return ch;
   };
   MockRTCPeerConnection.prototype.createOffer = function () {
     return Promise.resolve({
@@ -194,14 +217,20 @@
   }
 
   function openDc() {
-    if (!lastPc || !lastPc._dc) throw new Error("no dc");
-    lastPc._dc.readyState = "open";
-    if (lastPc._dc.onopen) lastPc._dc.onopen();
+    if (!lastPc || !lastPc._channels || !lastPc._channels.chat) {
+      throw new Error("no dc");
+    }
+    Object.keys(lastPc._channels).forEach(function (name) {
+      var ch = lastPc._channels[name];
+      ch.readyState = "open";
+      if (ch.onopen) ch.onopen();
+    });
   }
 
   function inject(raw) {
-    if (lastPc && lastPc._dc && lastPc._dc.onmessage) {
-      lastPc._dc.onmessage({ data: raw });
+    var chat = lastPc && lastPc._channels && lastPc._channels.chat;
+    if (chat && chat.onmessage) {
+      chat.onmessage({ data: raw });
     }
   }
 
