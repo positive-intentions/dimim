@@ -17,9 +17,17 @@ BP.module(
       ${chatTokens}
 
       :host {
-        display: block;
+        display: flex;
+        flex-direction: column;
         height: 100%;
         min-height: 0;
+        flex: 1;
+      }
+
+      :host > * {
+        flex: 1;
+        min-height: 0;
+        height: 100%;
       }
     `;
 

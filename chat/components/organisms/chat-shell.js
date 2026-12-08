@@ -66,12 +66,28 @@ BP.module(
     const shellStyles = css`
       ${chatTokens}
 
-      .frame {
+      :host {
         display: flex;
         flex-direction: column;
         height: 100%;
+        min-height: 0;
+        flex: 1;
+      }
+
+      .frame {
+        display: flex;
+        flex-direction: column;
+        flex: 1;
+        min-height: 0;
+        height: 100%;
         background: var(--chat-bg);
         color: var(--chat-text);
+      }
+
+      .frame dimim-meet-layout {
+        flex: 1;
+        min-height: 0;
+        height: 100%;
       }
 
       .status {

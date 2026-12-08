@@ -43,7 +43,7 @@
       document.documentElement.style.height = "100%";
       document.body.style.margin = "0";
       document.body.style.height = "100%";
-      document.body.style.minHeight = "0";
+      document.body.style.overflow = "hidden";
     } catch (err) {
       bootError =
         "Failed to boot the local Meet app.\n" +

@@ -49,27 +49,36 @@ BP.module(
       ${chatTokens}
 
       :host {
-        display: block;
+        display: flex;
+        flex-direction: column;
         height: 100%;
         min-height: 0;
+        flex: 1;
       }
 
       .layout {
         position: relative;
-        height: 100%;
+        display: flex;
+        flex-direction: column;
+        flex: 1;
         min-height: 0;
+        height: 100%;
         background: var(--chat-bg);
         color: var(--chat-text);
       }
 
       .layout dimui-app-shell {
-        display: block;
+        display: flex;
+        flex-direction: column;
+        flex: 1;
+        min-height: 0;
         height: 100%;
       }
 
       .pane {
         display: flex;
         flex-direction: column;
+        flex: 1;
         height: 100%;
         min-height: 0;
         min-width: 0;
@@ -85,6 +94,7 @@ BP.module(
 
       .split {
         display: flex;
+        flex: 1;
         width: 100%;
         height: 100%;
         min-height: 0;
@@ -95,6 +105,7 @@ BP.module(
         width: 100%;
         min-width: 0;
         min-height: 0;
+        height: 100%;
         display: flex;
         flex-direction: column;
         border-right: 1px solid var(--chat-border, rgba(148, 163, 184, 0.25));

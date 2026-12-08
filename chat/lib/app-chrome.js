@@ -11,7 +11,7 @@ BP.module("chat/lib/app-chrome", [], function () {
           display: flex;
           flex-direction: column;
           height: 100%;
-          min-height: 0;
+          min-height: 100%;
           overflow: hidden;
           font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
           background: var(--dimui-doc-bg, #0f172a);
@@ -84,14 +84,15 @@ BP.module("chat/lib/app-chrome", [], function () {
           padding: 0 0.25rem;
         }
         .body {
-          flex: 1 1 auto;
+          flex: 1 1 0;
           min-height: 0;
           display: flex;
           flex-direction: column;
         }
         .body > * {
-          flex: 1 1 auto;
+          flex: 1 1 0;
           min-height: 0;
+          height: 100%;
         }
         .error {
           margin: 1.5rem;
