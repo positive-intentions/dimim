@@ -282,10 +282,9 @@ BP.module(
                 activeTab: shellTab,
                 tabs: shellTabs,
                 onTabChange,
+                content: tpl`<div class="pane">${pane}</div>`,
               }}"
-            >
-              <div slot="content" class="pane">${pane}</div>
-            </dimui-app-shell>
+            ></dimui-app-shell>
             ${overlays}
           </div>
         `;

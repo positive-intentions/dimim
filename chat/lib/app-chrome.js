@@ -84,13 +84,13 @@ BP.module("chat/lib/app-chrome", [], function () {
           padding: 0 0.25rem;
         }
         .body {
-          flex: 1 1 0;
+          flex: 1;
           min-height: 0;
           display: flex;
           flex-direction: column;
         }
         .body > * {
-          flex: 1 1 0;
+          flex: 1;
           min-height: 0;
           height: 100%;
         }
