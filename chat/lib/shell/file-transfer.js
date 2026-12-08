@@ -10,6 +10,38 @@ BP.module(
     var VERSION = 1;
     var HEADER_FIXED = 4 + 1 + 1 + 8; // magic + ver + idLen + offset
 
+    var IMAGE_EXT_MIME = {
+      png: "image/png",
+      jpg: "image/jpeg",
+      jpeg: "image/jpeg",
+      gif: "image/gif",
+      webp: "image/webp",
+      svg: "image/svg+xml",
+      avif: "image/avif",
+      bmp: "image/bmp",
+      ico: "image/x-icon",
+      heic: "image/heic",
+      heif: "image/heif",
+    };
+
+    function mimeFromName(name) {
+      var n = String(name || "").toLowerCase();
+      var dot = n.lastIndexOf(".");
+      if (dot < 0) return "";
+      return IMAGE_EXT_MIME[n.slice(dot + 1)] || "";
+    }
+
+    function resolveFileMime(fileOrMeta, name) {
+      var raw =
+        (fileOrMeta && (fileOrMeta.type || fileOrMeta.mime)) ||
+        "";
+      var mime = String(raw || "").trim();
+      if (mime && mime !== "application/octet-stream") return mime;
+      return mimeFromName(name || (fileOrMeta && fileOrMeta.name)) ||
+        mime ||
+        "application/octet-stream";
+    }
+
     function writeUint64BE(view, offset, value) {
       var hi = Math.floor(value / 0x100000000);
       var lo = value >>> 0;
@@ -295,6 +327,9 @@ BP.module(
         delete pendingPackets[id];
         markMessage(peerId, id, "failed", 0);
         clearProgress(id);
+        if (typeof deps.revokeBlobUrl === "function") {
+          deps.revokeBlobUrl(id);
+        }
         if (notifyPeer !== false) {
           try {
             deps.sendProgress(frames.fileError(id, message), peerId);
@@ -371,14 +406,33 @@ BP.module(
         var file = fileObj || fileMeta;
         var size = Number(file && file.size) || 0;
         var peerId = peerIdOrActive();
+        var fileName = (file && file.name) || "file.bin";
+        var mime = resolveFileMime(file, fileName);
         var msg = createFileMessage(
           {
-            name: (file && file.name) || "file.bin",
+            name: fileName,
             size: size,
-            mime: (file && file.type) || "application/octet-stream",
+            mime: mime,
           },
           "out",
         );
+
+        // Native image types: keep a local blob URL so the sender can show a
+        // thumbnail while transferring (receiver gets one on finalize).
+        if (
+          String(mime).indexOf("image/") === 0 &&
+          file &&
+          typeof URL !== "undefined" &&
+          typeof URL.createObjectURL === "function"
+        ) {
+          try {
+            var previewUrl = URL.createObjectURL(file);
+            msg.attachment.url = previewUrl;
+            if (typeof deps.setBlobUrl === "function") {
+              deps.setBlobUrl(msg.id, previewUrl);
+            }
+          } catch (e) {}
+        }
 
         if (size > frames.fileMaxBytes()) {
           msg.attachment.phase = "failed";
@@ -386,6 +440,9 @@ BP.module(
           deps.patchMessages(function (list) {
             return list.concat([msg]);
           });
+          if (msg.attachment.url && typeof deps.revokeBlobUrl === "function") {
+            deps.revokeBlobUrl(msg.id);
+          }
           return;
         }
 
@@ -394,6 +451,9 @@ BP.module(
           deps.patchMessages(function (list) {
             return list.concat([msg]);
           });
+          if (msg.attachment.url && typeof deps.revokeBlobUrl === "function") {
+            deps.revokeBlobUrl(msg.id);
+          }
           return;
         }
 
@@ -564,10 +624,14 @@ BP.module(
             } catch (e) {}
             return;
           }
+          var offerName = frame.name || "file.bin";
           incoming[id] = {
             peerId: peerId,
-            name: frame.name || "file.bin",
-            mime: frame.mime || "application/octet-stream",
+            name: offerName,
+            mime: resolveFileMime(
+              { mime: frame.mime, name: offerName },
+              offerName,
+            ),
             size: size,
             bytesReceived: 0,
             parts: [],
@@ -838,6 +902,8 @@ BP.module(
       SPEED_POLL_MS: SPEED_POLL_MS,
       ACK_STALL_MS: ACK_STALL_MS,
       createFileTransfer: createFileTransfer,
+      mimeFromName: mimeFromName,
+      resolveFileMime: resolveFileMime,
     };
   },
 );

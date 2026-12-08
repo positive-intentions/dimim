@@ -19,15 +19,14 @@ BP.module(
       :host {
         display: flex;
         flex-direction: column;
-        height: 100%;
-        min-height: 0;
         flex: 1;
+        min-height: 0;
+        height: 100%;
       }
 
       :host > * {
         flex: 1;
         min-height: 0;
-        height: 100%;
       }
     `;
 

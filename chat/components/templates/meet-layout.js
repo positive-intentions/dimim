@@ -9,6 +9,7 @@ BP.module(
     "chat/components/organisms/call-screen",
     "chat/components/molecules/confirm-dialog",
     "dimui/components/molecules/app-shell",
+    "dimui/components/messaging/templates/list-split",
     "dimui/components/messaging/organisms/chat-list",
     "dimui/components/messaging/organisms/contact-list",
     "dimui/components/messaging/organisms/call-list",
@@ -24,6 +25,7 @@ BP.module(
     callScreen,
     confirm,
     appShell,
+    listSplit,
     chatList,
     contactList,
     callList,
@@ -39,6 +41,7 @@ BP.module(
     const { CallScreen } = callScreen;
     const { ConfirmDialog } = confirm;
     const { AppShell } = appShell;
+    const { ListSplit } = listSplit;
     const { ChatList } = chatList;
     const { ContactList } = contactList;
     const { CallList } = callList;
@@ -74,80 +77,6 @@ BP.module(
         min-height: 0;
         height: 100%;
       }
-
-      .pane {
-        display: flex;
-        flex-direction: column;
-        flex: 1;
-        height: 100%;
-        min-height: 0;
-        min-width: 0;
-        width: 100%;
-      }
-
-      .splash {
-        color: var(--chat-text-muted);
-        font-size: 0.95rem;
-        padding: 2rem;
-        text-align: center;
-      }
-
-      .split {
-        display: flex;
-        flex: 1;
-        width: 100%;
-        height: 100%;
-        min-height: 0;
-        background: var(--chat-bg);
-      }
-
-      .split .list {
-        width: 100%;
-        min-width: 0;
-        min-height: 0;
-        height: 100%;
-        display: flex;
-        flex-direction: column;
-        border-right: 1px solid var(--chat-border, rgba(148, 163, 184, 0.25));
-      }
-
-      .split .detail {
-        display: none;
-        flex: 1;
-        min-width: 0;
-        min-height: 0;
-        flex-direction: column;
-      }
-
-      .split.on-detail .list {
-        display: none;
-      }
-
-      .split.on-detail .detail {
-        display: flex;
-      }
-
-      @media (min-width: 901px) {
-        .split .list {
-          width: 38%;
-          max-width: 420px;
-          flex-shrink: 0;
-          display: flex;
-        }
-
-        .split.on-detail .list {
-          display: flex;
-        }
-
-        .split .detail {
-          display: flex;
-        }
-
-        .split:not(.on-detail) .detail {
-          align-items: center;
-          justify-content: center;
-        }
-      }
     `;
 
     function isChats(screen) {
@@ -172,6 +101,7 @@ BP.module(
           CallScreen,
           ConfirmDialog,
           AppShell,
+          ListSplit,
           ChatList,
           ContactList,
           CallList,
@@ -220,19 +150,22 @@ BP.module(
 
         // Prefer early returns / separate ifs — coverage instrumentation
         // rewrites else-if chains and can collapse branches (see dim qr-png).
+        // Use dimui-list-split so list/detail CSS lives in its own shadow
+        // (app-shell content prop renders outside meet-layout styles).
         let pane = tpl`
-          <div class="split${onDetail ? " on-detail" : ""}">
-            <div class="list">
-              <dimui-call-list .props="${callListProps}"></dimui-call-list>
-            </div>
-            <div class="detail">
-              ${
-                activeId
-                  ? tpl`<dimui-call-details .props="${callDetailsProps}"></dimui-call-details>`
-                  : tpl`<div class="splash">Select a call</div>`
-              }
-            </div>
-          </div>
+          <dimui-list-split
+            .props="${{
+              onDetail,
+              list: tpl`<dimui-call-list .props="${callListProps}"></dimui-call-list>`,
+              detail: activeId
+                ? tpl`<dimui-call-details .props="${callDetailsProps}"></dimui-call-details>`
+                : null,
+              empty: tpl`<dimui-empty-state .props="${{
+                title: "Select a call",
+                hint: "",
+              }}"></dimui-empty-state>`,
+            }}"
+          ></dimui-list-split>
         `;
 
         if (activeScreen === "profile") {
@@ -240,34 +173,36 @@ BP.module(
         }
         if (isChats(activeScreen)) {
           pane = tpl`
-            <div class="split${onDetail ? " on-detail" : ""}">
-              <div class="list">
-                <dimui-chat-list .props="${chatListProps}"></dimui-chat-list>
-              </div>
-              <div class="detail">
-                ${
-                  activeId
-                    ? tpl`<dimui-chat-thread .props="${threadProps}"></dimui-chat-thread>`
-                    : tpl`<div class="splash">Select a chat</div>`
-                }
-              </div>
-            </div>
+            <dimui-list-split
+              .props="${{
+                onDetail,
+                list: tpl`<dimui-chat-list .props="${chatListProps}"></dimui-chat-list>`,
+                detail: activeId
+                  ? tpl`<dimui-chat-thread .props="${threadProps}"></dimui-chat-thread>`
+                  : null,
+                empty: tpl`<dimui-empty-state .props="${{
+                  title: "Select a chat",
+                  hint: "",
+                }}"></dimui-empty-state>`,
+              }}"
+            ></dimui-list-split>
           `;
         }
         if (isContacts(activeScreen)) {
           pane = tpl`
-            <div class="split${onDetail ? " on-detail" : ""}">
-              <div class="list">
-                <dimui-contact-list .props="${contactListProps}"></dimui-contact-list>
-              </div>
-              <div class="detail">
-                ${
-                  activeId
-                    ? tpl`<dimui-messaging-contact .props="${contactProps}"></dimui-messaging-contact>`
-                    : tpl`<div class="splash">Select a contact</div>`
-                }
-              </div>
-            </div>
+            <dimui-list-split
+              .props="${{
+                onDetail,
+                list: tpl`<dimui-contact-list .props="${contactListProps}"></dimui-contact-list>`,
+                detail: activeId
+                  ? tpl`<dimui-messaging-contact .props="${contactProps}"></dimui-messaging-contact>`
+                  : null,
+                empty: tpl`<dimui-empty-state .props="${{
+                  title: "Select a contact",
+                  hint: "",
+                }}"></dimui-empty-state>`,
+              }}"
+            ></dimui-list-split>
           `;
         }
 
@@ -282,7 +217,7 @@ BP.module(
                 activeTab: shellTab,
                 tabs: shellTabs,
                 onTabChange,
-                content: tpl`<div class="pane">${pane}</div>`,
+                content: pane,
               }}"
             ></dimui-app-shell>
             ${overlays}

@@ -462,4 +462,82 @@
       });
     expect(Boolean(err)).toBe(true);
   });
+
+  test("file-transfer resolveFileMime uses name when type missing", async function () {
+    var ft = await BP.require("chat/lib/shell/file-transfer");
+    expect(ft.mimeFromName("20250428_184731.jpg")).toBe("image/jpeg");
+    expect(ft.resolveFileMime({ type: "" }, "shot.png")).toBe("image/png");
+    expect(
+      ft.resolveFileMime({ type: "application/octet-stream" }, "a.webp"),
+    ).toBe("image/webp");
+    expect(ft.resolveFileMime({ type: "image/jpeg" }, "a.bin")).toBe(
+      "image/jpeg",
+    );
+  });
+
+  test("file-transfer outbound image sets preview blob url", async function () {
+    var ft = await BP.require("chat/lib/shell/file-transfer");
+    var messages = [];
+    var blobs = {};
+    var sentProgress = [];
+    var pngBytes = new Uint8Array([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    ]);
+    var file =
+      typeof File !== "undefined"
+        ? new File([pngBytes], "photo.png", { type: "image/png" })
+        : null;
+    if (!file || typeof URL === "undefined" || !URL.createObjectURL) {
+      expect(true).toBe(true);
+      return;
+    }
+
+    var api = ft.createFileTransfer({
+      canCompose: function () {
+        return true;
+      },
+      resolvePeerId: function () {
+        return "peer-img";
+      },
+      patchMessages: function (updater) {
+        messages = updater(messages);
+      },
+      patchMessagesForPeer: function (updater) {
+        messages = updater(messages);
+      },
+      setTransferProgress: function () {},
+      clearTransferProgress: function () {},
+      getTransferProgress: function () {
+        return null;
+      },
+      getBlobUrl: function (id) {
+        return blobs[id] || null;
+      },
+      setBlobUrl: function (id, url) {
+        blobs[id] = url;
+      },
+      revokeBlobUrl: function (id) {
+        delete blobs[id];
+      },
+      sendProgress: function (payload) {
+        sentProgress.push(payload);
+      },
+      sendFile: function () {},
+      waitBufferedLow: function () {
+        return Promise.resolve(0);
+      },
+      maxPacketSize: function () {
+        return 64 * 1024;
+      },
+    });
+
+    api.handleAttach(file);
+    expect(messages.length).toBe(1);
+    expect(messages[0].attachment.mime).toBe("image/png");
+    expect(Boolean(messages[0].attachment.url)).toBe(true);
+    expect(blobs[messages[0].id]).toBe(messages[0].attachment.url);
+    expect(String(messages[0].attachment.url).indexOf("blob:") === 0).toBe(
+      true,
+    );
+  });
 })();
